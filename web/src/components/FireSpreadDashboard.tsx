@@ -3,25 +3,79 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  CloudOff,
+  ChevronDown,
+  ChevronUp,
   CloudRain,
   Compass,
   Droplets,
   Flame,
-  Layers,
-  Radio,
   RefreshCw,
-  ShieldAlert,
   ShieldCheck,
   Thermometer,
   Wind,
 } from "lucide-react";
-import FireMap from "./FireMap";
+import FireMap, { googleMapsSatelliteUrl } from "./FireMap";
 import { degToCompass, loadFireSpreadData } from "@/lib/data";
 import type { FireSpreadSnapshot, LiveForecast, VerifiedRound } from "@/lib/types";
+
+function riskHeadline(level: LiveForecast["risk_level"]): { title: string; dot: string; badge: string } {
+  if (level === "EXTREME") {
+    return {
+      title: "Severe fire",
+      dot: "bg-red-500",
+      badge: "bg-red-500/15 text-red-300",
+    };
+  }
+  if (level === "HIGH") {
+    return {
+      title: "Active fire",
+      dot: "bg-orange-400",
+      badge: "bg-orange-500/15 text-orange-300",
+    };
+  }
+  return {
+    title: "Localized fire",
+    dot: "bg-amber-300",
+    badge: "bg-amber-400/15 text-amber-200",
+  };
+}
+
+function modelPlainCaption(
+  selectedUid: number | "consensus",
+  live: LiveForecast | null
+): string {
+  if (selectedUid === "consensus" || !live) {
+    return "Combined forecast from the top verified AI models (lazy & gaming models are automatically removed).";
+  }
+  const mf = live.miner_forecasts.find((m) => m.uid === selectedUid);
+  if (!mf) return "";
+  if (mf.weight === 0) {
+    return `${mf.miner_name} (0% weight — auto-eliminated): assumes fire won't move, so spread zones vanish.`;
+  }
+  if (mf.miner_name.toLowerCase().includes("rothermel") || mf.miner_name.toLowerCase().includes("wind")) {
+    return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): physics model pushing spread along wind & uphill slopes.`;
+  }
+  if (mf.miner_name.toLowerCase().includes("isotropic")) {
+    return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): spreads evenly in all directions, ignoring wind.`;
+  }
+  return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): ML model trained on prior Australian NASA passes.`;
+}
+
+function shortModelChipName(name: string, weight: number): string {
+  if (weight === 0) return "Lazy (0%)";
+  if (name.toLowerCase().includes("ember")) return "EmberML";
+  if (name.toLowerCase().includes("rothermel")) return "Wind Physics";
+  if (name.toLowerCase().includes("isotropic")) return "Radial";
+  return name.split("-")[0];
+}
+
+function formatUpdatedAgo(iso: string): string {
+  const diffMin = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (diffMin < 60) return `Updated ${diffMin}m ago`;
+  const hrs = Math.round(diffMin / 60);
+  if (hrs < 24) return `Updated ${hrs}h ago`;
+  return `Updated ${Math.round(hrs / 24)}d ago`;
+}
 
 export default function FireSpreadDashboard() {
   const [snapshot, setSnapshot] = useState<FireSpreadSnapshot | null>(null);
@@ -31,10 +85,12 @@ export default function FireSpreadDashboard() {
 
   const [mainTab, setMainTab] = useState<"map" | "engine">("map");
   const [mapMode, setMapMode] = useState<"live" | "audit">("live");
+  const [visualStyle, setVisualStyle] = useState<"smooth" | "grid">("smooth");
   const [selectedLive, setSelectedLive] = useState<LiveForecast | null>(null);
   const [selectedAudit, setSelectedAudit] = useState<VerifiedRound | null>(null);
   const [selectedMinerUid, setSelectedMinerUid] = useState<number | "consensus">("consensus");
   const [auditReveal, setAuditReveal] = useState<number>(85);
+  const [show24hWeather, setShow24hWeather] = useState(false);
 
   const fetchLatest = useCallback(async (isInitial = false) => {
     if (!isInitial) setRefreshing(true);
@@ -91,10 +147,11 @@ export default function FireSpreadDashboard() {
 
   if (error) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950 p-6 text-zinc-200">
-        <div className="max-w-md rounded-2xl border border-red-500/40 bg-red-950/20 p-6">
-          <h1 className="text-lg font-semibold text-red-300">Unable to load FireSpread feed</h1>
-          <p className="mt-2 text-sm text-zinc-400">{error}</p>
+      <div className="flex min-h-screen items-center justify-center bg-[#090b10] p-6 text-zinc-200">
+        <div className="max-w-md rounded-2xl border border-red-500/30 bg-red-950/20 p-6 text-center">
+          <Flame className="mx-auto mb-3 h-8 w-8 text-red-400" />
+          <h2 className="text-base font-semibold">Unable to load FireSpread data</h2>
+          <p className="mt-2 text-xs text-zinc-400">{error}</p>
         </div>
       </div>
     );
@@ -102,10 +159,10 @@ export default function FireSpreadDashboard() {
 
   if (!snapshot) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-300">
+      <div className="flex min-h-screen items-center justify-center bg-[#090b10] text-zinc-300">
         <div className="flex items-center gap-3 text-sm">
           <Flame className="h-5 w-5 animate-pulse text-orange-500" />
-          Loading live NASA FIRMS VIIRS Australia telemetry & Bittensor Testnet state...
+          Loading live Australia wildfire map...
         </div>
       </div>
     );
@@ -121,420 +178,379 @@ export default function FireSpreadDashboard() {
     setMainTab("map");
   };
 
+  const liveRisk = selectedLive ? riskHeadline(selectedLive.risk_level) : null;
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#07090e] text-zinc-100">
-      {/* Top Command Header */}
-      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#07090e]/90 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-3">
+    <div className="flex min-h-screen flex-col bg-[#090b10] text-zinc-100">
+      {/* Minimal Single-Row Header */}
+      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#090b10]/90 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-[1520px] items-center justify-between gap-2 px-3 py-2.5 sm:px-5">
+          {/* Brand */}
+          <div className="flex items-center gap-2.5">
             <img
               src="/logo.jpg"
-              alt="FireSpread logo"
-              className="h-10 w-10 rounded-xl border border-orange-500/40 object-cover shadow-lg shadow-orange-600/20"
+              alt="FireSpread"
+              className="h-8 w-8 rounded-lg object-cover ring-1 ring-white/15"
             />
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-bold tracking-tight text-white">FireSpread</h1>
-                <span className="rounded-full border border-orange-500/40 bg-orange-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-orange-300">
-                  Phase-1: Australia
-                </span>
-              </div>
-              <p className="text-xs text-zinc-400">
-                6–12h wildfire spread probabilities verified automatically against NASA FIRMS satellites
-              </p>
+            <div className="leading-tight">
+              <h1 className="text-sm font-bold tracking-tight text-white sm:text-base">FireSpread</h1>
+              <span className="hidden text-[11px] text-zinc-400 sm:inline">
+                Australia · NASA Satellite Fire Forecast
+              </span>
             </div>
           </div>
 
-          {/* Primary 2-Tab Navigation */}
-          <div className="flex items-center rounded-xl border border-zinc-800 bg-zinc-900/80 p-1">
+          {/* 2 Simple Human Tabs */}
+          <nav className="flex items-center rounded-full border border-white/10 bg-zinc-900/90 p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setMainTab("map")}
-              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                mainTab === "map"
-                  ? "bg-orange-500 text-white shadow-sm"
-                  : "text-zinc-400 hover:text-zinc-100"
+              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 font-medium transition cursor-pointer ${
+                mainTab === "map" ? "bg-white text-zinc-950" : "text-zinc-400 hover:text-white"
               }`}
             >
               <Compass className="h-3.5 w-3.5" />
-              Live Satellite Map
+              Fire Map
             </button>
             <button
               type="button"
               onClick={() => setMainTab("engine")}
-              className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
-                mainTab === "engine"
-                  ? "bg-orange-500 text-white shadow-sm"
-                  : "text-zinc-400 hover:text-zinc-100"
+              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 font-medium transition cursor-pointer ${
+                mainTab === "engine" ? "bg-white text-zinc-950" : "text-zinc-400 hover:text-white"
               }`}
             >
               <Activity className="h-3.5 w-3.5" />
-              Bittensor Subnet Engine
+              AI Network
             </button>
-          </div>
+          </nav>
 
-          {/* Live Testnet Status Pill (Zero-Wallet Proof) */}
-          <div className="flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-950/30 px-3 py-1.5 text-xs">
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="font-semibold text-emerald-300">
-              Bittensor Testnet {st.netuid !== null ? `· NetUID #${st.netuid}` : "· Registering Slot"}
-            </span>
-            {st.current_block && (
-              <span className="hidden font-mono text-[11px] text-zinc-400 sm:inline">
-                · Block #{st.current_block.toLocaleString()}
-              </span>
-            )}
-            <span className="hidden text-[11px] text-zinc-400 md:inline">
-              · {dataSource === "supabase" ? "Supabase Live" : "NASA Snapshot"}
-            </span>
+          {/* Compact Live NetUID Pill */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setMainTab("engine")}
+              className="hidden items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-950/30 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-950/60 sm:flex cursor-pointer"
+              title="Inspect Bittensor Testnet NetUID 781 metrics"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              NetUID #{st.netuid ?? 781}
+            </button>
             <button
               type="button"
               onClick={() => fetchLatest(false)}
               disabled={refreshing}
-              title="Refresh latest NASA VIIRS & Supabase data"
-              className="ml-0.5 rounded-full p-1 text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
-              aria-label="Refresh live data"
+              title="Refresh latest NASA satellite & weather data"
+              className="rounded-full border border-white/10 bg-zinc-900/80 p-1.5 text-zinc-300 transition hover:text-white disabled:opacity-40 cursor-pointer"
+              aria-label="Refresh"
             >
-              <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content */}
+      {/* TAB 1: Citizen-First Clean Fire Map */}
       {mainTab === "map" ? (
-        <main className="mx-auto grid w-full max-w-[1600px] flex-1 grid-cols-1 gap-4 p-4 lg:grid-cols-12">
-          {/* Left 8 cols: Interactive 3D Satellite Map + Time-Machine Slider */}
-          <section className="flex flex-col gap-3 lg:col-span-8">
-            <div className="h-[540px] w-full lg:h-[670px]">
+        <main className="mx-auto grid w-full max-w-[1520px] flex-1 grid-cols-1 gap-4 p-3 sm:p-5 lg:grid-cols-12">
+          {/* Left 8 cols: Clean Map + Immediately Attached Controls (Always visible together on mobile!) */}
+          <section className="flex flex-col gap-2.5 lg:col-span-8">
+            <div className="h-[410px] w-full sm:h-[520px] lg:h-[640px]">
               <FireMap
                 liveForecasts={snapshot.live_forecasts}
                 verifiedRounds={snapshot.verified_rounds}
                 mapMode={mapMode}
+                visualStyle={visualStyle}
+                onToggleVisualStyle={setVisualStyle}
                 selectedLive={selectedLive}
                 selectedAudit={selectedAudit}
                 activeProbGrid={activeProbGrid}
                 auditReveal={auditReveal}
-                onSelectLive={(lf) => {
-                  setSelectedLive(lf);
-                  setMapMode("live");
-                }}
-                onSelectAudit={(vr) => {
-                  setSelectedAudit(vr);
-                  setMapMode("audit");
-                }}
+                onSelectLive={setSelectedLive}
+                onSelectAudit={setSelectedAudit}
               />
             </div>
 
-            {/* Time-Machine Satellite Audit Bar */}
-            {mapMode === "audit" && selectedAudit && (
-              <div className="rounded-2xl border border-emerald-500/35 bg-zinc-900/90 p-4 backdrop-blur-md">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
-                      <CheckCircle2 className="h-4 w-4" />
-                      TIME-MACHINE SATELLITE AUDIT · {selectedAudit.round_id}
-                    </div>
-                    <p className="mt-0.5 text-xs text-zinc-400">
-                      Locked before overpass ({new Date(selectedAudit.t0_utc).toUTCString()}) → Verified against real NASA VIIRS pass{" "}
-                      {selectedAudit.horizon_hours.toFixed(1)}h later.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-3 text-xs">
-                    <div className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1">
-                      <span className="text-zinc-400">Consensus Brier: </span>
-                      <span className="font-mono font-bold text-emerald-300">
-                        {selectedAudit.consensus_brier.toFixed(4)}
-                      </span>
-                    </div>
-                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono font-bold text-emerald-300">
-                      {selectedAudit.consensus_skill_vs_static >= 0 ? "+" : ""}
-                      {(selectedAudit.consensus_skill_vs_static * 100).toFixed(1)}% vs Lazy Static
-                    </div>
-                  </div>
-                </div>
-
-                <div className="mt-3 flex items-center gap-4">
-                  <span className="text-[11px] font-medium text-orange-300">T0 Prediction</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={auditReveal}
-                    onChange={(e) => setAuditReveal(Number(e.target.value))}
-                    className="h-1.5 flex-1 cursor-pointer accent-emerald-400"
-                  />
-                  <span className="text-[11px] font-medium text-emerald-300">
-                    T+{selectedAudit.horizon_hours.toFixed(0)}h Actual NASA Satellite ({auditReveal}%)
-                  </span>
-                </div>
-              </div>
-            )}
-          </section>
-
-          {/* Right 4 cols: Citizen Advisory & Interactive Controls */}
-          <aside className="flex flex-col gap-3 lg:col-span-4">
-            {/* Mode Switcher: Live Forecast vs Time-Machine Audit */}
-            <div className="grid grid-cols-2 gap-2 rounded-2xl border border-zinc-800 bg-zinc-900/70 p-1.5">
-              <button
-                type="button"
-                onClick={() => setMapMode("live")}
-                className={`rounded-xl px-3 py-2 text-xs font-semibold transition cursor-pointer ${
-                  mapMode === "live"
-                    ? "bg-orange-500/20 text-orange-200 ring-1 ring-orange-500/50"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                Live 12h Forecasts ({snapshot.live_forecasts.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setMapMode("audit")}
-                className={`rounded-xl px-3 py-2 text-xs font-semibold transition cursor-pointer ${
-                  mapMode === "audit"
-                    ? "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-500/50"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                Verified Satellite Truth ({nonVoidRounds.length})
-              </button>
-            </div>
-
-            {/* Citizen Advisory Card */}
-            {mapMode === "live" && selectedLive && (
-              <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
-                      Selected Active Bushfire
-                    </div>
-                    <h2 className="mt-0.5 text-base font-bold text-white">
-                      {selectedLive.location_name || selectedLive.region}
-                    </h2>
-                    <a
-                      href={`https://maps.google.com/?q=${(selectedLive.hotspot_lat ?? selectedLive.center_lat).toFixed(5)},${(selectedLive.hotspot_lon ?? selectedLive.center_lon).toFixed(5)}&ll=${(selectedLive.hotspot_lat ?? selectedLive.center_lat).toFixed(5)},${(selectedLive.hotspot_lon ?? selectedLive.center_lon).toFixed(5)}&t=k&z=15`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] text-sky-400 hover:text-sky-300"
-                    >
-                      {(selectedLive.hotspot_lat ?? selectedLive.center_lat).toFixed(4)},{" "}
-                      {(selectedLive.hotspot_lon ?? selectedLive.center_lon).toFixed(4)} · Google Maps Satellite ↗
-                    </a>
-                  </div>
-                  <span
-                    className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${
-                      selectedLive.risk_level === "EXTREME"
-                        ? "border border-red-500/50 bg-red-500/20 text-red-300"
-                        : selectedLive.risk_level === "HIGH"
-                        ? "border border-orange-500/50 bg-orange-500/20 text-orange-300"
-                        : "border border-yellow-500/40 bg-yellow-500/15 text-yellow-200"
+            {/* Directly Attached Map Controls (Mode Switch + Live Model Compare OR Proof Slider) */}
+            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-3.5">
+              {/* Row 1: Next 12h Forecast vs Proof vs NASA */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex rounded-full bg-zinc-900 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setMapMode("live")}
+                    className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
+                      mapMode === "live"
+                        ? "bg-orange-500 text-white"
+                        : "text-zinc-400 hover:text-white"
                     }`}
                   >
-                    {selectedLive.risk_level} RISK
+                    Next 12h Forecast
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMapMode("audit")}
+                    className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
+                      mapMode === "audit"
+                        ? "bg-emerald-500 text-zinc-950"
+                        : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    Proof vs NASA
+                  </button>
+                </div>
+
+                {mapMode === "audit" && selectedAudit && (
+                  <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300">
+                    ✓ +{Math.round(selectedAudit.consensus_skill_vs_static * 100)}% more accurate than static map
                   </span>
-                </div>
-
-                <p className="mt-2.5 rounded-xl border border-zinc-800 bg-zinc-950/80 p-3 text-xs leading-relaxed text-zinc-200">
-                  {selectedLive.advisory_text}
-                </p>
-
-                <div className="mt-3 grid grid-cols-3 gap-2">
-                  <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-2.5">
-                    <div className="flex items-center gap-1 text-[10px] text-zinc-400">
-                      <Wind className="h-3 w-3 text-sky-400" /> Wind Push
-                    </div>
-                    <div className="mt-1 text-sm font-bold text-white">
-                      {degToCompass(selectedLive.weather.wind_to_deg)} · {selectedLive.weather.wind_speed_kmh.toFixed(0)} km/h
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-2.5">
-                    <div className="flex items-center gap-1 text-[10px] text-zinc-400">
-                      <Thermometer className="h-3 w-3 text-orange-400" /> Heat / RH
-                    </div>
-                    <div className="mt-1 text-sm font-bold text-white">
-                      {selectedLive.weather.temp_c.toFixed(0)}°C · {selectedLive.weather.rh_pct.toFixed(0)}%
-                    </div>
-                  </div>
-                  <div className="rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-2.5">
-                    <div className="flex items-center gap-1 text-[10px] text-zinc-400">
-                      <Radio className="h-3 w-3 text-emerald-400" /> Consensus
-                    </div>
-                    <div className="mt-1 text-sm font-bold text-emerald-300">
-                      {selectedLive.miner_agreement_pct.toFixed(0)}% Agree
-                    </div>
-                  </div>
-                </div>
-
-                {/* 24h Fire Weather, Rain Relief & Wind-Shift Timeline */}
-                {selectedLive.weather_outlook && selectedLive.weather_outlook.steps.length > 0 && (
-                  <div className="mt-3 rounded-xl border border-zinc-800/90 bg-zinc-950/75 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
-                        <CloudRain className="h-3.5 w-3.5 text-sky-400" />
-                        24h Fire Weather &amp; Rain Relief
-                      </span>
-                      <span className="font-mono text-[10px] text-zinc-400">
-                        {selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm / 24h
-                      </span>
-                    </div>
-
-                    {/* Rain Relief Status Pill */}
-                    <div
-                      className={`mt-2 flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug ${
-                        selectedLive.weather_outlook.rain_relief_level === "SUPPRESSION_LIKELY"
-                          ? "border-emerald-500/40 bg-emerald-950/40 text-emerald-200"
-                          : selectedLive.weather_outlook.rain_relief_level === "LIGHT_DAMPENING"
-                          ? "border-sky-500/40 bg-sky-950/40 text-sky-200"
-                          : "border-zinc-800 bg-zinc-900/70 text-zinc-300"
-                      }`}
-                    >
-                      <Droplets
-                        className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
-                          selectedLive.weather_outlook.rain_total_24h_mm >= 1.0
-                            ? "text-sky-400"
-                            : "text-zinc-500"
-                        }`}
-                      />
-                      <span>{selectedLive.weather_outlook.rain_relief_text}</span>
-                    </div>
-
-                    {/* Wind-Shift Alert Pill */}
-                    <div
-                      className={`mt-1.5 flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug ${
-                        selectedLive.weather_outlook.wind_shift_alert.detected
-                          ? "border-amber-500/45 bg-amber-950/35 text-amber-200"
-                          : "border-zinc-800/80 bg-zinc-900/50 text-zinc-400"
-                      }`}
-                    >
-                      <Wind
-                        className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
-                          selectedLive.weather_outlook.wind_shift_alert.detected
-                            ? "text-amber-400"
-                            : "text-sky-400/70"
-                        }`}
-                      />
-                      <span>{selectedLive.weather_outlook.wind_shift_alert.summary}</span>
-                    </div>
-
-                    {/* 3-Hour Scrollable Timeline */}
-                    <div className="mt-2.5 grid grid-cols-4 gap-1.5 sm:grid-cols-8 lg:grid-cols-4">
-                      {selectedLive.weather_outlook.steps.map((step) => {
-                        const hasRain = step.precip_3h_mm >= 0.2;
-                        return (
-                          <div
-                            key={step.offset_h}
-                            className={`flex flex-col items-center rounded-lg border px-1.5 py-1.5 text-center ${
-                              hasRain
-                                ? "border-sky-500/45 bg-sky-950/35"
-                                : "border-zinc-800/80 bg-zinc-900/60"
-                            }`}
-                          >
-                            <span className="font-mono text-[10px] font-semibold text-zinc-400">
-                              {step.offset_h === 0 ? "Now" : `+${step.offset_h}h`}
-                            </span>
-                            <span
-                              className={`mt-0.5 font-mono text-[10px] font-bold ${
-                                hasRain ? "text-sky-300" : "text-zinc-500"
-                              }`}
-                            >
-                              {hasRain ? `${step.precip_3h_mm.toFixed(1)}mm` : "0mm"}
-                            </span>
-                            <span className="mt-0.5 text-[11px] font-bold text-white">
-                              {step.temp_c.toFixed(0)}°
-                            </span>
-                            <span className="text-[9px] text-zinc-400">
-                              {degToCompass(step.wind_to_deg)} {step.wind_speed_kmh.toFixed(0)}k
-                            </span>
-                            <span className="text-[9px] text-zinc-500">RH {step.rh_pct.toFixed(0)}%</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
                 )}
+              </div>
 
-                {/* Compare Individual Bittensor Miners on Map */}
-                <div className="mt-4">
-                  <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold text-zinc-300">
-                    <span className="flex items-center gap-1.5">
-                      <Layers className="h-3.5 w-3.5 text-orange-400" />
-                      Overlay Layer on Map
-                    </span>
-                    <span className="text-[10px] text-zinc-500">Click to compare miners</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
+              {/* Row 2A (Live Mode): Inline AI Model Switcher right under the map so you watch the contour morph! */}
+              {mapMode === "live" && selectedLive && (
+                <div className="mt-3 border-t border-white/8 pt-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-[11px] font-medium text-zinc-400">AI Model:</span>
                     <button
                       type="button"
                       onClick={() => setSelectedMinerUid("consensus")}
-                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer ${
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
                         selectedMinerUid === "consensus"
-                          ? "border-orange-400 bg-orange-500/25 text-orange-100"
-                          : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                          ? "bg-white text-zinc-950"
+                          : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
                       }`}
                     >
-                      Weighted Consensus
+                      Consensus
                     </button>
                     {selectedLive.miner_forecasts.map((mf) => (
                       <button
                         key={mf.uid}
                         type="button"
                         onClick={() => setSelectedMinerUid(mf.uid)}
-                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
                           selectedMinerUid === mf.uid
-                            ? "border-sky-400 bg-sky-500/20 text-sky-100"
+                            ? mf.weight === 0
+                              ? "bg-red-500 text-white"
+                              : "bg-sky-400 text-zinc-950"
                             : mf.weight === 0
-                            ? "border-red-900/60 bg-red-950/20 text-red-400/90 hover:border-red-500/50"
-                            : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                            ? "bg-red-950/40 text-red-300 hover:bg-red-950/70"
+                            : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
                         }`}
                       >
-                        UID {mf.uid}: {mf.miner_name.split("-")[0]} ({(mf.weight * 100).toFixed(0)}%)
+                        {shortModelChipName(mf.miner_name, mf.weight)}
                       </button>
                     ))}
                   </div>
+                  <p className="mt-2 text-[11px] text-zinc-400">
+                    {modelPlainCaption(selectedMinerUid, selectedLive)}
+                  </p>
                 </div>
+              )}
+
+              {/* Row 2B (Proof Mode): Crystal-clear Before/After NASA Accuracy Slider */}
+              {mapMode === "audit" && selectedAudit && (
+                <div className="mt-3 border-t border-white/8 pt-3">
+                  <div className="text-xs font-medium text-white">
+                    Did the AI predict this fire accurately?
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-zinc-400">
+                    Slide right to overlay where the fire actually burned {selectedAudit.horizon_hours.toFixed(0)} hours later according to NASA satellites (green).
+                  </p>
+                  <div className="mt-2.5 flex items-center gap-3">
+                    <span className="shrink-0 text-[11px] font-medium text-orange-300">
+                      AI Forecast
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={auditReveal}
+                      onChange={(e) => setAuditReveal(Number(e.target.value))}
+                      className="h-1.5 flex-1 cursor-pointer accent-emerald-400"
+                    />
+                    <span className="shrink-0 text-[11px] font-medium text-emerald-300">
+                      Actual Fire ({auditReveal}%)
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Right 4 cols: Google-Maps-Inspired Clean Fire Info Sheet + Active Fire List */}
+          <aside className="flex flex-col gap-3 lg:col-span-4">
+            {/* Selected Fire Sheet (Live Mode) */}
+            {mapMode === "live" && selectedLive && liveRisk && (
+              <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5">
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-red-500/15">
+                      <Flame className="h-4 w-4 text-red-400" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-base font-bold text-white">{liveRisk.title}</span>
+                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${liveRisk.badge}`}>
+                          {selectedLive.risk_level}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-sm font-medium text-zinc-200">
+                        {selectedLive.location_name || selectedLive.region}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-zinc-500">
+                        From NASA satellites · {formatUpdatedAgo(selectedLive.t0_utc)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Clean 3-Stat Plain Strip */}
+                <div className="mt-4 grid grid-cols-3 divide-x divide-white/8 border-y border-white/8 py-3 text-center">
+                  <div>
+                    <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
+                      <Wind className="h-3 w-3 text-sky-400" /> Wind
+                    </div>
+                    <div className="mt-0.5 text-sm font-semibold text-white">
+                      {degToCompass(selectedLive.weather.wind_to_deg)} {selectedLive.weather.wind_speed_kmh.toFixed(0)} km/h
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
+                      <Thermometer className="h-3 w-3 text-orange-400" /> Temp
+                    </div>
+                    <div className="mt-0.5 text-sm font-semibold text-white">
+                      {selectedLive.weather.temp_c.toFixed(0)}°C
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
+                      <Droplets className="h-3 w-3 text-sky-300" /> Rain 24h
+                    </div>
+                    <div className="mt-0.5 text-sm font-semibold text-white">
+                      {selectedLive.weather_outlook
+                        ? `${selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm`
+                        : `${selectedLive.weather.precip_mm.toFixed(1)} mm`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Plain 1-Line Weather & Rain Summary + Collapsible 24h Details */}
+                {selectedLive.weather_outlook && (
+                  <div className="mt-3">
+                    <button
+                      type="button"
+                      onClick={() => setShow24hWeather((v) => !v)}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl bg-zinc-900/80 px-3 py-2.5 text-left text-xs transition hover:bg-zinc-900 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 text-zinc-200">
+                        <CloudRain className="h-4 w-4 shrink-0 text-sky-400" />
+                        <span>
+                          {selectedLive.weather_outlook.rain_total_24h_mm >= 1.0
+                            ? `Rain expected (${selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm)`
+                            : "Dry next 24h (0 mm rain)"}
+                          {selectedLive.weather_outlook.wind_shift_alert.detected &&
+                            ` · Wind shifts to ${selectedLive.weather_outlook.wind_shift_alert.to_compass} in ~${selectedLive.weather_outlook.wind_shift_alert.at_hour}h`}
+                        </span>
+                      </div>
+                      {show24hWeather ? (
+                        <ChevronUp className="h-4 w-4 shrink-0 text-zinc-400" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
+                      )}
+                    </button>
+
+                    {show24hWeather && selectedLive.weather_outlook.steps.length > 0 && (
+                      <div className="mt-2.5 space-y-2">
+                        <p className="text-[11px] leading-relaxed text-zinc-400">
+                          {selectedLive.weather_outlook.rain_relief_text}{" "}
+                          {selectedLive.weather_outlook.wind_shift_alert.summary}.
+                        </p>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {selectedLive.weather_outlook.steps.map((step) => {
+                            const hasRain = step.precip_3h_mm >= 0.2;
+                            return (
+                              <div
+                                key={step.offset_h}
+                                className={`rounded-lg px-1.5 py-2 text-center ${
+                                  hasRain ? "bg-sky-950/60 ring-1 ring-sky-500/30" : "bg-zinc-900/70"
+                                }`}
+                              >
+                                <div className="text-[10px] text-zinc-400">
+                                  {step.offset_h === 0 ? "Now" : `+${step.offset_h}h`}
+                                </div>
+                                <div className="mt-0.5 text-xs font-semibold text-white">
+                                  {step.temp_c.toFixed(0)}°
+                                </div>
+                                <div className={`text-[10px] ${hasRain ? "font-semibold text-sky-300" : "text-zinc-500"}`}>
+                                  {hasRain ? `${step.precip_3h_mm.toFixed(1)}mm` : "Dry"}
+                                </div>
+                                <div className="text-[10px] text-zinc-400">
+                                  {degToCompass(step.wind_to_deg)} {step.wind_speed_kmh.toFixed(0)}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Open in Google Maps Satellite Button */}
+                <a
+                  href={googleMapsSatelliteUrl(
+                    selectedLive.hotspot_lat ?? selectedLive.center_lat,
+                    selectedLive.hotspot_lon ?? selectedLive.center_lon
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-3 flex w-full items-center justify-center rounded-xl border border-white/10 bg-zinc-900/70 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
+                >
+                  Open exact location in Google Maps ↗
+                </a>
               </div>
             )}
 
-            {/* Quick-Jump Cluster List */}
-            <div className="flex-1 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+            {/* Clean Scannable Fire List */}
+            <div className="flex-1 rounded-2xl border border-white/10 bg-[#11141c] p-4">
+              <div className="mb-2.5 flex items-center justify-between">
+                <h2 className="text-xs font-semibold text-zinc-300">
                   {mapMode === "live"
-                    ? "Active Australia Fire Clusters (Click to Fly)"
-                    : "Settled NASA Satellite Rounds (Click to Audit)"}
-                </h3>
-                <span className="font-mono text-[11px] text-zinc-500">
-                  {st.detections_24h.toLocaleString()} VIIRS / 24h
-                </span>
+                    ? `Active Fires in Australia (${snapshot.live_forecasts.length})`
+                    : `Past Fires Verified by NASA (${nonVoidRounds.length})`}
+                </h2>
+                <span className="text-[11px] text-zinc-500">Tap to fly</span>
               </div>
 
-              <div className="flex max-h-[290px] flex-col gap-2 overflow-y-auto pr-1">
+              <div className="flex max-h-[340px] flex-col divide-y divide-white/6 overflow-y-auto">
                 {mapMode === "live"
                   ? snapshot.live_forecasts.map((lf) => {
                       const active = selectedLive?.cluster_id === lf.cluster_id;
+                      const rh = riskHeadline(lf.risk_level);
                       return (
                         <button
                           key={lf.cluster_id}
                           type="button"
                           onClick={() => setSelectedLive(lf)}
-                          className={`flex items-center justify-between rounded-xl border p-2.5 text-left transition cursor-pointer ${
-                            active
-                              ? "border-orange-500/60 bg-orange-500/15"
-                              : "border-zinc-800/80 bg-zinc-950/70 hover:border-zinc-700"
+                          className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
+                            active ? "bg-white/8" : "hover:bg-white/4"
                           }`}
                         >
-                          <div>
-                            <div className="text-xs font-semibold text-white">
-                              {lf.location_name || lf.region}
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-zinc-400">
-                              {lf.active_pixel_count} active pixels · {lf.spread_km_7d.toFixed(1)} km 7d spread ·{" "}
-                              {lf.max_frp.toFixed(0)} MW
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span className={`h-2 w-2 shrink-0 rounded-full ${rh.dot}`} />
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-medium text-white">
+                                {lf.location_name || lf.region}
+                              </div>
+                              <div className="text-[11px] text-zinc-400">
+                                {rh.title} · Wind {degToCompass(lf.weather.wind_to_deg)}{" "}
+                                {lf.weather.wind_speed_kmh.toFixed(0)} km/h
+                              </div>
                             </div>
                           </div>
-                          <span className="shrink-0 rounded-md bg-zinc-900 px-2 py-1 font-mono text-[10px] font-semibold text-orange-300">
-                            {degToCompass(lf.weather.wind_to_deg)} {lf.weather.wind_speed_kmh.toFixed(0)}kph
-                          </span>
+                          {active && (
+                            <span className="shrink-0 text-[10px] font-medium text-orange-300">Viewing</span>
+                          )}
                         </button>
                       );
                     })
@@ -545,23 +561,20 @@ export default function FireSpreadDashboard() {
                           key={vr.round_id}
                           type="button"
                           onClick={() => setSelectedAudit(vr)}
-                          className={`flex items-center justify-between rounded-xl border p-2.5 text-left transition cursor-pointer ${
-                            active
-                              ? "border-emerald-500/60 bg-emerald-500/15"
-                              : "border-zinc-800/80 bg-zinc-950/70 hover:border-zinc-700"
+                          className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
+                            active ? "bg-emerald-500/12" : "hover:bg-white/4"
                           }`}
                         >
-                          <div>
-                            <div className="text-xs font-semibold text-white">
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-medium text-white">
                               {vr.location_name || vr.region}
                             </div>
-                            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-zinc-400">
-                              <Clock className="h-3 w-3" />
-                              {vr.horizon_hours.toFixed(1)}h gap · {vr.newly_ignited_cells} new cells
+                            <div className="text-[11px] text-zinc-400">
+                              Checked {vr.horizon_hours.toFixed(0)}h later by NASA
                             </div>
                           </div>
-                          <span className="rounded-md border border-emerald-500/30 bg-emerald-950/60 px-2 py-1 font-mono text-[10px] font-bold text-emerald-300">
-                            +{(vr.consensus_skill_vs_static * 100).toFixed(0)}% Skill
+                          <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300">
+                            +{Math.round(vr.consensus_skill_vs_static * 100)}%
                           </span>
                         </button>
                       );
@@ -571,118 +584,110 @@ export default function FireSpreadDashboard() {
           </aside>
         </main>
       ) : (
-        /* TAB 2: Live Bittensor Engine, Miner Leaderboard & Verified Rounds */
-        <main className="mx-auto flex w-full max-w-[1500px] flex-1 flex-col gap-6 p-4 md:p-6">
-          {/* KPI Strip */}
+        /* TAB 2: Bittensor Subnet Engine (Judge & Technical Deep Dive) */
+        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 p-4 sm:p-6">
+          {/* Subnet Summary Strip */}
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-              <div className="text-xs text-zinc-400">Australia VIIRS Detections (7d)</div>
+            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
+              <div className="text-xs text-zinc-400">Bittensor Testnet Subnet</div>
+              <div className="mt-1 text-2xl font-bold text-emerald-300">
+                NetUID #{st.netuid ?? 781}
+              </div>
+              <div className="mt-1 font-mono text-[11px] text-zinc-400">
+                {st.last_weights_tx ? `CommitWeights: ${st.last_weights_tx}` : "StartCall Active"}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
+              <div className="text-xs text-zinc-400">NASA VIIRS Detections (7d)</div>
               <div className="mt-1 text-2xl font-bold text-white">
                 {st.total_detections_7d.toLocaleString()}
               </div>
-              <div className="mt-1 text-[11px] text-orange-300">
-                {st.detections_24h.toLocaleString()} in last 24h · NOAA-20 & NOAA-21
+              <div className="mt-1 text-[11px] text-zinc-400">
+                {st.detections_24h.toLocaleString()} in last 24h · NOAA-20/21
               </div>
             </div>
-            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-              <div className="text-xs text-zinc-400">Active Spreading Clusters</div>
-              <div className="mt-1 text-2xl font-bold text-white">{st.active_clusters_count}</div>
-              <div className="mt-1 text-[11px] text-zinc-400">Static industrial flares filtered out</div>
-            </div>
-            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
+            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
               <div className="text-xs text-zinc-400">Verified Satellite Rounds</div>
-              <div className="mt-1 text-2xl font-bold text-emerald-300">{st.verified_rounds_count}</div>
-              <div className="mt-1 flex items-center gap-1 text-[11px] text-zinc-400">
-                <CloudOff className="h-3 w-3 text-sky-400" />
-                {st.voided_cloud_rounds} cloud-obscured round(s) safely voided
+              <div className="mt-1 text-2xl font-bold text-white">{st.verified_rounds_count}</div>
+              <div className="mt-1 text-[11px] text-zinc-400">
+                {st.voided_cloud_rounds} cloud/static rounds safely voided
               </div>
             </div>
-            <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
-              <div className="text-xs text-zinc-400">Bittensor Testnet Status</div>
-              <div className="mt-1 text-2xl font-bold text-white">
-                {st.netuid !== null ? `NetUID #${st.netuid}` : "Slot Pending"}
+            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
+              <div className="text-xs text-zinc-400">Live Data Pipeline</div>
+              <div className="mt-1 text-lg font-bold text-white">
+                {dataSource === "supabase" ? "Supabase Live" : "NASA Snapshot"}
               </div>
               <div className="mt-1 font-mono text-[11px] text-zinc-400">
-                {st.current_block ? `Block #${st.current_block.toLocaleString()}` : "Connected to test.finney"}
+                Block #{st.current_block?.toLocaleString() ?? "—"}
               </div>
             </div>
           </div>
 
-          {/* Miner Leaderboard Table */}
-          <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
+          {/* Miner Leaderboard */}
+          <section className="rounded-2xl border border-white/10 bg-[#11141c] p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-bold text-white">
-                  Live Miner Competition & Yuma Consensus Weights
+                  Competing AI Miners — Scored Against NASA Satellite Ground Truth
                 </h2>
                 <p className="text-xs text-zinc-400">
-                  Scored strictly by Proper Scoring Rule (0.6 Brier + 0.4 Log-Loss) against real NASA VIIRS passes. Lazy static miners and copycats collapse to 0.00%.
+                  Strictly proper scoring (0.6 Brier + 0.4 LogLoss/ln2) · Anti-Static Gate · Anti-Copycat · 1/k² Sybil Dilution
                 </p>
               </div>
-              <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
-                Zero Subjective LLM-as-a-Judge
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300">
+                <ShieldCheck className="h-3.5 w-3.5" /> Lazy Adversary Auto-Zeroed
               </span>
             </div>
 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-zinc-800 text-[11px] uppercase tracking-wider text-zinc-400">
-                    <th className="pb-2.5 pr-4">UID</th>
-                    <th className="pb-2.5 pr-4">Miner / Strategy</th>
-                    <th className="pb-2.5 pr-4">Hotkey</th>
-                    <th className="pb-2.5 pr-4">Avg Brier (↓)</th>
-                    <th className="pb-2.5 pr-4">Skill vs Static (↑)</th>
-                    <th className="pb-2.5 pr-4">Status</th>
+                  <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-zinc-400">
+                    <th className="pb-2.5 pr-4">UID / Miner</th>
+                    <th className="pb-2.5 pr-4">Architecture</th>
+                    <th className="pb-2.5 pr-4">Brier Score</th>
+                    <th className="pb-2.5 pr-4">Skill vs Static</th>
                     <th className="pb-2.5">Yuma Weight</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-zinc-800/70">
+                <tbody className="divide-y divide-white/6">
                   {snapshot.miner_leaderboard.map((m) => {
-                    const isZero = m.normalized_weight <= 0.0001;
+                    const eliminated = m.normalized_weight <= 0.0001;
                     return (
-                      <tr key={m.uid} className={isZero ? "bg-red-950/10" : ""}>
-                        <td className="py-3 pr-4 font-mono font-bold text-zinc-200">#{m.uid}</td>
+                      <tr key={m.uid}>
                         <td className="py-3 pr-4">
-                          <div className="font-semibold text-white">{m.miner_name}</div>
-                          <div className="text-[11px] text-zinc-400">{m.model_family}</div>
+                          <div className="flex items-center gap-2">
+                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
+                              UID {m.uid}
+                            </span>
+                            <span className="font-semibold text-white">{m.miner_name}</span>
+                            {eliminated && (
+                              <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-300">
+                                Eliminated
+                              </span>
+                            )}
+                          </div>
                         </td>
-                        <td className="py-3 pr-4 font-mono text-[11px] text-zinc-400">
-                          {m.hotkey.slice(0, 8)}…{m.hotkey.slice(-6)}
-                        </td>
-                        <td className="py-3 pr-4 font-mono font-semibold text-zinc-200">
-                          {m.avg_brier.toFixed(4)}
-                        </td>
+                        <td className="py-3 pr-4 text-zinc-300">{m.model_family}</td>
+                        <td className="py-3 pr-4 font-mono text-zinc-200">{m.avg_brier.toFixed(4)}</td>
                         <td
-                          className={`py-3 pr-4 font-mono font-bold ${
+                          className={`py-3 pr-4 font-mono font-semibold ${
                             m.avg_skill_vs_static > 0 ? "text-emerald-300" : "text-red-400"
                           }`}
                         >
                           {m.avg_skill_vs_static >= 0 ? "+" : ""}
                           {(m.avg_skill_vs_static * 100).toFixed(1)}%
                         </td>
-                        <td className="py-3 pr-4">
-                          {isZero ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[10px] font-bold text-red-300">
-                              <ShieldAlert className="h-3 w-3" /> ELIMINATED (0%)
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                              <ShieldCheck className="h-3 w-3" /> EARNING
-                            </span>
-                          )}
-                        </td>
-                        <td className="w-44 py-3">
-                          <div className="flex items-center gap-2">
-                            <div className="h-2 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                        <td className="py-3">
+                          <div className="flex items-center gap-2.5">
+                            <div className="h-1.5 w-24 overflow-hidden rounded-full bg-zinc-800">
                               <div
-                                className={`h-full rounded-full ${
-                                  isZero ? "bg-red-500" : "bg-gradient-to-r from-orange-500 to-emerald-400"
-                                }`}
-                                style={{ width: `${Math.max(2, m.normalized_weight * 100)}%` }}
+                                className={`h-full rounded-full ${eliminated ? "bg-red-500" : "bg-orange-500"}`}
+                                style={{ width: `${Math.min(100, m.normalized_weight * 100)}%` }}
                               />
                             </div>
-                            <span className="w-12 text-right font-mono font-bold text-white">
+                            <span className="font-mono font-semibold text-white">
                               {(m.normalized_weight * 100).toFixed(1)}%
                             </span>
                           </div>
@@ -695,88 +700,49 @@ export default function FireSpreadDashboard() {
             </div>
           </section>
 
-          {/* Anti-Gaming Defense Guarantees */}
-          <section className="grid grid-cols-1 gap-3 md:grid-cols-4">
-            {[
-              {
-                title: "Anti-Static Skill Gate",
-                desc: "Any miner failing to beat the static persistence baseline earns strictly 0.00% emissions.",
-              },
-              {
-                title: "Delayed Copycat Hard-Zero",
-                desc: "Forecasts with >= 0.985 similarity arriving >15ms after an originator are zeroed out.",
-              },
-              {
-                title: "Quadratic Sybil Dilution",
-                desc: "Cloning 1 model across k simultaneous hotkeys multiplies each seat by 1/k² (net loss).",
-              },
-              {
-                title: "Cloud-Aware Voiding",
-                desc: "Passes with >85% cloud cover automatically void to protect honest miners from satellite occlusion.",
-              },
-            ].map((card) => (
-              <div key={card.title} className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-4">
-                <div className="flex items-center gap-2 text-xs font-bold text-orange-300">
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                  {card.title}
-                </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">{card.desc}</p>
-              </div>
-            ))}
-          </section>
-
-          {/* Verified Satellite Settlement Log */}
-          <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
+          {/* Verified Satellite Settlement Table */}
+          <section className="rounded-2xl border border-white/10 bg-[#11141c] p-5">
             <h2 className="mb-3 text-base font-bold text-white">
-              Verified Satellite Settlement Rounds (NASA VIIRS Ground Truth)
+              Verified Satellite Settlement Log
             </h2>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-zinc-800 text-[11px] uppercase tracking-wider text-zinc-400">
-                    <th className="pb-2 pr-3">Region / Round</th>
-                    <th className="pb-2 pr-3">Horizon</th>
-                    <th className="pb-2 pr-3">Cloud</th>
+                  <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-zinc-400">
+                    <th className="pb-2 pr-3">Location</th>
+                    <th className="pb-2 pr-3">Gap</th>
                     <th className="pb-2 pr-3">Static Brier</th>
                     <th className="pb-2 pr-3">Consensus Brier</th>
-                    <th className="pb-2 pr-3">Skill</th>
-                    <th className="pb-2 pr-3">Testnet Blocks</th>
-                    <th className="pb-2 text-right">Audit</th>
+                    <th className="pb-2 pr-3">Accuracy Gain</th>
+                    <th className="pb-2 text-right">Map Proof</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-zinc-800/70">
+                <tbody className="divide-y divide-white/6">
                   {snapshot.verified_rounds.map((r) => (
                     <tr key={r.round_id}>
                       <td className="py-2.5 pr-3">
-                        <div className="font-semibold text-white">{r.location_name || r.region}</div>
-                        <div className="font-mono text-[10px] text-zinc-500">{r.round_id}</div>
+                        <div className="font-medium text-white">{r.location_name || r.region}</div>
                       </td>
-                      <td className="py-2.5 pr-3 font-mono text-zinc-300">{r.horizon_hours.toFixed(1)}h</td>
-                      <td className="py-2.5 pr-3 font-mono text-zinc-400">{r.cloud_cover_pct.toFixed(0)}%</td>
+                      <td className="py-2.5 pr-3 font-mono text-zinc-400">{r.horizon_hours.toFixed(0)}h</td>
                       <td className="py-2.5 pr-3 font-mono text-zinc-400">
                         {r.voided ? "—" : r.static_baseline_brier.toFixed(4)}
                       </td>
-                      <td className="py-2.5 pr-3 font-mono font-semibold text-emerald-300">
+                      <td className="py-2.5 pr-3 font-mono text-emerald-300">
                         {r.voided ? "VOIDED" : r.consensus_brier.toFixed(4)}
                       </td>
-                      <td className="py-2.5 pr-3 font-mono font-bold text-emerald-300">
+                      <td className="py-2.5 pr-3 font-mono font-semibold text-emerald-300">
                         {r.voided
                           ? r.void_reason
                           : `${r.consensus_skill_vs_static >= 0 ? "+" : ""}${(r.consensus_skill_vs_static * 100).toFixed(1)}%`}
-                      </td>
-                      <td className="py-2.5 pr-3 font-mono text-[11px] text-zinc-400">
-                        {r.commit_block && r.settle_block
-                          ? `#${r.commit_block} → #${r.settle_block}`
-                          : "Local"}
                       </td>
                       <td className="py-2.5 text-right">
                         {!r.voided && (
                           <button
                             type="button"
                             onClick={() => handleInspectAuditOnMap(r)}
-                            className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25 cursor-pointer"
+                            className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-medium text-white transition hover:bg-white/20 cursor-pointer"
                           >
-                            Inspect on Map
+                            View Proof
                           </button>
                         )}
                       </td>
