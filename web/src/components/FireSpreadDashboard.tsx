@@ -88,6 +88,24 @@ function formatUpdatedAgo(iso: string): string {
   return `Updated ${Math.round(hrs / 24)}d ago`;
 }
 
+function formatNextPassCountdown(nextPassIso: string, lastPassIso: string): string {
+  const nowMs = Date.now();
+  let targetMs = new Date(nextPassIso).getTime();
+  const baseMs = new Date(lastPassIso).getTime();
+  const orbitStepMs = 6 * 60 * 60 * 1000; // NOAA-20 + NOAA-21 VIIRS dual-satellite ~6h cycle
+  if (!Number.isFinite(targetMs) && Number.isFinite(baseMs)) {
+    targetMs = baseMs + orbitStepMs;
+  }
+  while (Number.isFinite(targetMs) && targetMs <= nowMs) {
+    targetMs += orbitStepMs;
+  }
+  const remMin = Math.max(1, Math.round((targetMs - nowMs) / 60000));
+  if (remMin < 60) return `Next NASA pass ~${remMin}m`;
+  const h = Math.floor(remMin / 60);
+  const m = remMin % 60;
+  return m >= 10 ? `Next NASA pass ~${h}h ${m}m` : `Next NASA pass ~${h}h`;
+}
+
 function estimateAreaStats(
   t0Grid: number[][],
   probGrid: number[][] | null
@@ -390,9 +408,18 @@ export default function FireSpreadDashboard() {
                   </button>
                 </div>
 
+                {mapMode === "live" && selectedLive && (
+                  <span
+                    className="rounded-full border border-white/10 bg-zinc-900/90 px-2.5 py-1 text-[11px] font-medium text-zinc-300"
+                    title="NOAA-20 and NOAA-21 VIIRS polar satellites re-scan Australia roughly every 6–12 hours"
+                  >
+                    {formatNextPassCountdown(selectedLive.next_pass_eta_utc, selectedLive.t0_utc)}
+                  </span>
+                )}
+
                 {mapMode === "audit" && selectedAudit && (
                   <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300">
-                    ✓ +{Math.round(selectedAudit.consensus_skill_vs_static * 100)}% more accurate than static map
+                    ✓ +{Math.round(selectedAudit.consensus_skill_vs_static * 100)}% vs static (N={nonVoidRounds.length} passes)
                   </span>
                 )}
               </div>
@@ -738,6 +765,10 @@ export default function FireSpreadDashboard() {
                     >
                       Open exact location in Google Maps ↗
                     </a>
+
+                    <p className="mt-2.5 text-center text-[10px] leading-relaxed text-zinc-500">
+                      Experimental AI forecast (1 km grid) — not an official emergency alert. Always follow local fire authority evacuation orders.
+                    </p>
                   </div>
                 ) : selectedAudit ? (
                   <div>
@@ -955,6 +986,25 @@ export default function FireSpreadDashboard() {
           </section>
         </main>
       )}
+
+      {/* Minimal Safety Disclaimer & Live Sync Status Footer */}
+      <footer className="mt-auto border-t border-white/6 bg-[#090b10] px-4 py-3.5 text-center text-[11px] text-zinc-500">
+        <div className="mx-auto flex max-w-[1440px] flex-col items-center gap-1">
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-zinc-400">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              Last synced {formatUpdatedAgo(snapshot.generated_at_utc).replace("Updated ", "")}
+            </span>
+            <span>·</span>
+            <span>{dataSource === "supabase" ? "Live Supabase Feed" : "Bundled Snapshot"}</span>
+            <span>·</span>
+            <span>NASA VIIRS NOAA-20/21 (~6–12h satellite cycle)</span>
+          </div>
+          <p className="max-w-3xl text-[10px] leading-relaxed text-zinc-500">
+            Disclaimer: FireSpread provides experimental AI wildfire spread probabilities (1 km resolution) for research and situational awareness only — not for life-safety or evacuation decisions. Always follow official warnings from Australian state fire &amp; emergency services (NSW RFS, VicEmergency/CFA, SA CFS, Emergency WA/DFES, QFES, NT PFES).
+          </p>
+        </div>
+      </footer>
     </div>
   );
 }
