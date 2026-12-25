@@ -24,6 +24,11 @@ interface InspectedCell {
   probPct: number;
   burningNow: boolean;
   burnedAtT1: boolean;
+  exactNasa: boolean;
+}
+
+function googleMapsSatelliteUrl(lat: number, lon: number): string {
+  return `https://maps.google.com/?q=${lat.toFixed(5)},${lon.toFixed(5)}&ll=${lat.toFixed(5)},${lon.toFixed(5)}&t=k&z=15`;
 }
 
 function offsetCompass(dxKm: number, dyKm: number): string {
@@ -48,6 +53,7 @@ function buildGridGeoJSON(
   probGrid?: number[][] | null,
   t0Grid?: number[][] | null,
   t1Grid?: number[][] | null,
+  t0Anchors?: Record<string, [number, number]> | null,
   cellSizeKm = 1.0
 ): GeoJSON.FeatureCollection<GeoJSON.Polygon> {
   const n = grid.length;
@@ -69,18 +75,22 @@ function buildGridGeoJSON(
       const probVal = probGrid?.[y]?.[x] ?? val;
       const t0Burning = (t0Grid?.[y]?.[x] ?? 0) >= 0.5;
       const t1Burned = (t1Grid?.[y]?.[x] ?? 0) >= 0.5;
+      const anchor = t0Burning ? t0Anchors?.[`${x},${y}`] : undefined;
+      const pinLat = anchor ? anchor[0] : lat;
+      const pinLon = anchor ? anchor[1] : lon;
 
       features.push({
         type: "Feature",
         properties: {
           val,
-          cell_lat: Number(lat.toFixed(5)),
-          cell_lon: Number(lon.toFixed(5)),
+          cell_lat: Number(pinLat.toFixed(5)),
+          cell_lon: Number(pinLon.toFixed(5)),
           dist_km: Number(distKm.toFixed(1)),
           compass: offsetCompass(dxKm, dyKm),
           prob_pct: Number((probVal * 100).toFixed(1)),
           t0_burning: t0Burning ? 1 : 0,
           t1_burned: t1Burned ? 1 : 0,
+          exact_nasa: anchor ? 1 : 0,
         },
         geometry: {
           type: "Polygon",
@@ -97,6 +107,23 @@ function buildGridGeoJSON(
       });
     }
   }
+  return { type: "FeatureCollection", features };
+}
+
+function buildAnchorPointsGeoJSON(
+  t0Anchors?: Record<string, [number, number]> | null
+): GeoJSON.FeatureCollection<GeoJSON.Point> {
+  if (!t0Anchors) {
+    return { type: "FeatureCollection", features: [] };
+  }
+  const features: GeoJSON.Feature<GeoJSON.Point>[] = Object.values(t0Anchors).map(([lat, lon]) => ({
+    type: "Feature",
+    properties: { lat, lon },
+    geometry: {
+      type: "Point",
+      coordinates: [lon, lat],
+    },
+  }));
   return { type: "FeatureCollection", features };
 }
 
@@ -183,6 +210,7 @@ export default function FireMap({
     const probGrid = activeProbGrid || activeItem.consensus_prob_grid;
     const t0Grid = activeItem.fire_grid_t0;
     const t1Grid = mapMode === "audit" && selectedAudit ? selectedAudit.ground_truth_grid_t1 : null;
+    const t0Anchors = activeItem.t0_anchors || null;
 
     const probFC = buildGridGeoJSON(
       activeItem.center_lat,
@@ -191,7 +219,8 @@ export default function FireMap({
       0.035,
       probGrid,
       t0Grid,
-      t1Grid
+      t1Grid,
+      t0Anchors
     );
     const t0FC = buildGridGeoJSON(
       activeItem.center_lat,
@@ -200,7 +229,8 @@ export default function FireMap({
       0.5,
       probGrid,
       t0Grid,
-      t1Grid
+      t1Grid,
+      t0Anchors
     );
     const t1FC = t1Grid
       ? buildGridGeoJSON(
@@ -210,7 +240,8 @@ export default function FireMap({
           0.5,
           probGrid,
           t0Grid,
-          t1Grid
+          t1Grid,
+          t0Anchors
         )
       : ({ type: "FeatureCollection", features: [] } as GeoJSON.FeatureCollection<GeoJSON.Polygon>);
     const windFC = buildWindLineGeoJSON(
@@ -219,7 +250,8 @@ export default function FireMap({
       activeItem.weather.ux,
       activeItem.weather.uy
     );
-    return { probFC, t0FC, t1FC, windFC };
+    const t0PointsFC = buildAnchorPointsGeoJSON(t0Anchors);
+    return { probFC, t0FC, t1FC, windFC, t0PointsFC };
   }, [activeItem, activeProbGrid, mapMode, selectedAudit]);
 
   // Clear cell popup when switching fire cluster or mode
@@ -396,6 +428,20 @@ export default function FireMap({
         },
       });
 
+      map.addSource("t0-points", { type: "geojson", data: emptyFC });
+      map.addLayer({
+        id: "t0-pinpoints",
+        type: "circle",
+        source: "t0-points",
+        paint: {
+          "circle-radius": 4,
+          "circle-color": "#fff7ed",
+          "circle-stroke-color": "#ef4444",
+          "circle-stroke-width": 2,
+          "circle-opacity": 0.95,
+        },
+      });
+
       // Interactive cell inspection on tap/click
       const interactiveLayers = ["t0-fill", "t1-truth-fill", "prob-fill"];
       map.on("click", (e) => {
@@ -413,6 +459,7 @@ export default function FireMap({
           probPct: Number(p.prob_pct),
           burningNow: Number(p.t0_burning) === 1,
           burnedAtT1: Number(p.t1_burned) === 1,
+          exactNasa: Number(p.exact_nasa) === 1,
         });
       });
 
@@ -447,12 +494,14 @@ export default function FireMap({
       const t0Src = map.getSource("t0-grid") as maplibregl.GeoJSONSource | undefined;
       const t1Src = map.getSource("t1-truth") as maplibregl.GeoJSONSource | undefined;
       const windSrc = map.getSource("wind-line") as maplibregl.GeoJSONSource | undefined;
-      if (!probSrc || !t0Src || !t1Src || !windSrc) return;
+      const ptsSrc = map.getSource("t0-points") as maplibregl.GeoJSONSource | undefined;
+      if (!probSrc || !t0Src || !t1Src || !windSrc || !ptsSrc) return;
 
       probSrc.setData(layersData.probFC);
       t0Src.setData(layersData.t0FC);
       t1Src.setData(layersData.t1FC);
       windSrc.setData(layersData.windFC);
+      ptsSrc.setData(layersData.t0PointsFC);
 
       const truthAlpha = mapMode === "audit" ? (auditReveal / 100) * 0.52 : 0;
       const truthLineAlpha = mapMode === "audit" ? Math.min(1, auditReveal / 40) : 0;
@@ -599,11 +648,14 @@ export default function FireMap({
                 1 km Grid
               </button>
               <a
-                href={`https://www.google.com/maps/search/?api=1&query=${activeItem.center_lat},${activeItem.center_lon}`}
+                href={googleMapsSatelliteUrl(
+                  (activeItem as LiveForecast).hotspot_lat ?? activeItem.center_lat,
+                  (activeItem as LiveForecast).hotspot_lon ?? activeItem.center_lon
+                )}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs text-zinc-200 backdrop-blur-md transition hover:border-orange-400/70"
-                title="Open exact fire location in Google Maps"
+                title="Open exact NASA fire hotspot in Google Maps Satellite view"
               >
                 <span className="font-semibold text-orange-300">
                   {activeItem.location_name || activeItem.region}
@@ -618,8 +670,12 @@ export default function FireMap({
 
         <div className="pointer-events-auto flex w-fit flex-wrap items-center gap-3 rounded-lg border border-zinc-800/90 bg-zinc-950/80 px-3 py-1.5 text-[11px] text-zinc-300 backdrop-blur-md">
           <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full border-2 border-red-500 bg-orange-50" />
+            Exact NASA Pixel
+          </span>
+          <span className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-xs border border-yellow-200 bg-yellow-300/80" />
-            Active VIIRS (T0)
+            Active Cell (T0)
           </span>
           <span className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-xs bg-gradient-to-r from-orange-500 to-red-600" />
@@ -680,16 +736,21 @@ export default function FireMap({
             {inspectedCell.burningNow && ` · 12h persistence/spread prob: ${inspectedCell.probPct.toFixed(1)}%`}
           </p>
           <div className="mt-2 flex items-center justify-between gap-2 border-t border-zinc-800 pt-2">
-            <span className="font-mono text-[10px] text-zinc-400">
-              {inspectedCell.lat.toFixed(4)}, {inspectedCell.lon.toFixed(4)}
-            </span>
+            <div>
+              <div className="font-mono text-[10px] text-zinc-300">
+                {inspectedCell.lat.toFixed(5)}, {inspectedCell.lon.toFixed(5)}
+              </div>
+              <div className="text-[9px] text-zinc-500">
+                {inspectedCell.exactNasa ? "Exact raw NASA VIIRS pixel" : "1 km grid cell center"}
+              </div>
+            </div>
             <a
-              href={`https://www.google.com/maps/search/?api=1&query=${inspectedCell.lat},${inspectedCell.lon}`}
+              href={googleMapsSatelliteUrl(inspectedCell.lat, inspectedCell.lon)}
               target="_blank"
               rel="noopener noreferrer"
-              className="rounded-md bg-orange-500/20 px-2 py-1 text-[11px] font-semibold text-orange-300 transition hover:bg-orange-500/35"
+              className="rounded-md bg-orange-500/20 px-2.5 py-1 text-[11px] font-semibold text-orange-300 transition hover:bg-orange-500/35"
             >
-              Open in Google Maps ↗
+              Google Maps Satellite ↗
             </a>
           </div>
         </div>

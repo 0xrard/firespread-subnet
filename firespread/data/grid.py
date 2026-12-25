@@ -51,6 +51,31 @@ def detections_to_grids(
     return fire_grid, frp_grid
 
 
+def detections_cell_anchors(
+    detections: Iterable[FireDetection],
+    center_lat: float,
+    center_lon: float,
+    grid_size: int = GRID_SIZE,
+    cell_size_km: float = CELL_SIZE_KM,
+) -> dict[str, list[float]]:
+    """Map each burning grid cell 'x,y' to the exact raw [lat, lon] of its strongest NASA VIIRS hotspot.
+
+    Eliminates up to ±500 m grid-quantization drift when opening coastal hotspots in Google Maps.
+    """
+    radius = grid_size // 2
+    best: dict[str, tuple[float, float, float]] = {}
+    for d in detections:
+        dx, dy = km_offsets(d.lat, d.lon, center_lat, center_lon)
+        gx = int(round(dx / cell_size_km)) + radius
+        gy = int(round(dy / cell_size_km)) + radius
+        if 0 <= gx < grid_size and 0 <= gy < grid_size:
+            key = f"{gx},{gy}"
+            prev = best.get(key)
+            if prev is None or d.frp > prev[0]:
+                best[key] = (d.frp, round(d.lat, 5), round(d.lon, 5))
+    return {k: [lat, lon] for k, (_, lat, lon) in best.items()}
+
+
 def compute_roi_mask(
     fire_grid_t0: list[list[float]],
     roi_km: float = SCORING_ROI_KM,

@@ -10,7 +10,7 @@ from firespread.chain import BittensorChainClient, WeightSubmissionResult
 from firespread.config import CELL_SIZE_KM, GRID_SIZE
 from firespread.data.firms import FireCluster, extract_fire_clusters, fetch_firms_detections
 from firespread.data.geocode import resolve_location_name
-from firespread.data.grid import detections_to_grids
+from firespread.data.grid import detections_cell_anchors, detections_to_grids
 from firespread.data.weather import fetch_elevation_grid, fetch_weather_batch, summarize_weather_window
 from firespread.miners import (
     BaseFireMiner,
@@ -145,6 +145,7 @@ class FireSpreadValidator:
                 lat0, lon0 = p0.centroid
                 g0, frp0 = detections_to_grids(p0.detections, lat0, lon0)
                 g1, _ = detections_to_grids(p1.detections, lat0, lon0)
+                t0_anchors = detections_cell_anchors(p0.detections, lat0, lon0)
                 gap_h = (p1.dt - p0.dt).total_seconds() / 3600.0
                 wx = summarize_weather_window(wx_series, p0.dt, p1.dt)
                 round_id = f"{c.cluster_id}-{p0.dt.strftime('%Y%m%d%H%M')}"
@@ -166,14 +167,14 @@ class FireSpreadValidator:
                     max_frp=p0.max_frp,
                     location_name=loc_name,
                 )
-                raw_pairs.append((p0.dt, c, ch, g1, p1.dt.isoformat()))
+                raw_pairs.append((p0.dt, c, ch, g1, p1.dt.isoformat(), t0_anchors))
                 pair_count += 1
                 if pair_count >= 3:
                     break
 
         raw_pairs.sort(key=lambda item: item[0])
         selected_pairs = raw_pairs[-max_verified_rounds:]
-        for _, _, ch, _, _ in selected_pairs:
+        for _, _, ch, _, _, _ in selected_pairs:
             ch.elevation_grid = fetch_elevation_grid(ch.center_lat, ch.center_lon, fire_grid_t0=ch.fire_grid_t0)
 
         # Optional current chain block for realistic block stamping
@@ -194,7 +195,7 @@ class FireSpreadValidator:
 
         ml_miners = [m for m in self.miners if isinstance(m, CalibratedSpatioMLMiner)]
 
-        for idx, (_, _, ch, gt_grid, t1_iso) in enumerate(selected_pairs):
+        for idx, (_, _, ch, gt_grid, t1_iso, t0_anchors) in enumerate(selected_pairs):
             if len(past_challenges) >= 4:
                 for mm in ml_miners:
                     mm.fit_from_history(past_challenges, past_truths)
@@ -219,6 +220,7 @@ class FireSpreadValidator:
                 commit_block=commit_blk,
                 settle_block=settle_blk,
             )
+            settlement.t0_anchors = t0_anchors
             verified_rounds.append(settlement)
 
             if not settlement.voided:
@@ -268,6 +270,8 @@ class FireSpreadValidator:
             last_pass = c.passes[-1]
             lat0, lon0 = last_pass.centroid
             g0, frp0 = detections_to_grids(last_pass.detections, lat0, lon0)
+            t0_anchors = detections_cell_anchors(last_pass.detections, lat0, lon0)
+            peak_det = max(last_pass.detections, key=lambda d: d.frp)
             wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
             wx_fwd = summarize_weather_window(wx_series, last_pass.dt, last_pass.dt + timedelta(hours=12))
             loc_name = location_map.get(c.cluster_id) or resolve_location_name(lat0, lon0, fallback_region=c.region)
@@ -325,6 +329,9 @@ class FireSpreadValidator:
                     "location_name": loc_name,
                     "center_lat": round(lat0, 5),
                     "center_lon": round(lon0, 5),
+                    "hotspot_lat": round(peak_det.lat, 5),
+                    "hotspot_lon": round(peak_det.lon, 5),
+                    "t0_anchors": t0_anchors,
                     "t0_utc": last_pass.dt.isoformat(),
                     "next_pass_eta_utc": (last_pass.dt + timedelta(hours=6)).isoformat(),
                     "horizon_hours": 12.0,

@@ -181,6 +181,7 @@ class RoundSettlement:
     settle_block: int | None = None
     set_weights_tx: str | None = None
     location_name: str = ""
+    t0_anchors: dict[str, list[float]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -212,4 +213,5 @@ class RoundSettlement:
             "commit_block": self.commit_block,
             "settle_block": self.settle_block,
             "set_weights_tx": self.set_weights_tx,
+            "t0_anchors": self.t0_anchors,
         }

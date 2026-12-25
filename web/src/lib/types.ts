@@ -25,6 +25,9 @@ export interface LiveForecast {
   location_name?: string;
   center_lat: number;
   center_lon: number;
+  hotspot_lat?: number;
+  hotspot_lon?: number;
+  t0_anchors?: Record<string, [number, number]>;
   t0_utc: string;
   next_pass_eta_utc: string;
   horizon_hours: number;
@@ -90,6 +93,7 @@ export interface VerifiedRound {
   commit_block: number | null;
   settle_block: number | null;
   set_weights_tx: string | null;
+  t0_anchors?: Record<string, [number, number]>;
 }
 
 export interface MinerLeaderboardRow {

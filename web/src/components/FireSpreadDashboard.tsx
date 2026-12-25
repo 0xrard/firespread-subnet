@@ -271,12 +271,13 @@ export default function FireSpreadDashboard() {
                       {selectedLive.location_name || selectedLive.region}
                     </h2>
                     <a
-                      href={`https://www.google.com/maps/search/?api=1&query=${selectedLive.center_lat},${selectedLive.center_lon}`}
+                      href={`https://maps.google.com/?q=${(selectedLive.hotspot_lat ?? selectedLive.center_lat).toFixed(5)},${(selectedLive.hotspot_lon ?? selectedLive.center_lon).toFixed(5)}&ll=${(selectedLive.hotspot_lat ?? selectedLive.center_lat).toFixed(5)},${(selectedLive.hotspot_lon ?? selectedLive.center_lon).toFixed(5)}&t=k&z=15`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] text-sky-400 hover:text-sky-300"
                     >
-                      {selectedLive.center_lat.toFixed(4)}, {selectedLive.center_lon.toFixed(4)} · Open in Google Maps ↗
+                      {(selectedLive.hotspot_lat ?? selectedLive.center_lat).toFixed(4)},{" "}
+                      {(selectedLive.hotspot_lon ?? selectedLive.center_lon).toFixed(4)} · Google Maps Satellite ↗
                     </a>
                   </div>
                   <span
