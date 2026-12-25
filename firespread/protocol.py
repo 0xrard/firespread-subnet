@@ -51,12 +51,14 @@ class FireChallenge:
     weather: WeatherContext
     active_pixel_count: int = 0
     max_frp: float = 0.0
+    location_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "round_id": self.round_id,
             "cluster_id": self.cluster_id,
             "region": self.region,
+            "location_name": self.location_name or self.region,
             "center_lat": round(self.center_lat, 5),
             "center_lon": round(self.center_lon, 5),
             "t0_utc": self.t0_utc,
@@ -178,12 +180,14 @@ class RoundSettlement:
     commit_block: int | None = None
     settle_block: int | None = None
     set_weights_tx: str | None = None
+    location_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "round_id": self.round_id,
             "cluster_id": self.cluster_id,
             "region": self.region,
+            "location_name": self.location_name or self.region,
             "center_lat": round(self.center_lat, 5),
             "center_lon": round(self.center_lon, 5),
             "t0_utc": self.t0_utc,

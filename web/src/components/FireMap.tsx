@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import type { LiveForecast, VerifiedRound } from "@/lib/types";
 
@@ -16,11 +16,38 @@ interface FireMapProps {
   onSelectAudit: (item: VerifiedRound) => void;
 }
 
+interface InspectedCell {
+  lat: number;
+  lon: number;
+  distKm: number;
+  compass: string;
+  probPct: number;
+  burningNow: boolean;
+  burnedAtT1: boolean;
+}
+
+function offsetCompass(dxKm: number, dyKm: number): string {
+  if (Math.hypot(dxKm, dyKm) < 0.25) return "CENTER";
+  const brng = ((Math.atan2(dxKm, dyKm) * 180) / Math.PI + 360) % 360;
+  const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+  return dirs[Math.floor(((brng + 22.5) % 360) / 45)];
+}
+
+function shortPlaceLabel(item: LiveForecast | VerifiedRound): string {
+  const raw = item.location_name || item.region;
+  const idx = raw.indexOf(" (");
+  if (idx > 0) return raw.slice(0, idx);
+  return raw.length > 24 ? `${raw.slice(0, 22)}…` : raw;
+}
+
 function buildGridGeoJSON(
   centerLat: number,
   centerLon: number,
   grid: number[][],
   threshold: number,
+  probGrid?: number[][] | null,
+  t0Grid?: number[][] | null,
+  t1Grid?: number[][] | null,
   cellSizeKm = 1.0
 ): GeoJSON.FeatureCollection<GeoJSON.Polygon> {
   const n = grid.length;
@@ -38,9 +65,23 @@ function buildGridGeoJSON(
       const dyKm = (y - radius) * cellSizeKm;
       const lat = centerLat + dyKm / 111.32;
       const lon = centerLon + dxKm / (111.32 * cosLat);
+      const distKm = Math.hypot(dxKm, dyKm);
+      const probVal = probGrid?.[y]?.[x] ?? val;
+      const t0Burning = (t0Grid?.[y]?.[x] ?? 0) >= 0.5;
+      const t1Burned = (t1Grid?.[y]?.[x] ?? 0) >= 0.5;
+
       features.push({
         type: "Feature",
-        properties: { val },
+        properties: {
+          val,
+          cell_lat: Number(lat.toFixed(5)),
+          cell_lon: Number(lon.toFixed(5)),
+          dist_km: Number(distKm.toFixed(1)),
+          compass: offsetCompass(dxKm, dyKm),
+          prob_pct: Number((probVal * 100).toFixed(1)),
+          t0_burning: t0Burning ? 1 : 0,
+          t1_burned: t1Burned ? 1 : 0,
+        },
         geometry: {
           type: "Polygon",
           coordinates: [
@@ -133,18 +174,45 @@ export default function FireMap({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const styleReadyRef = useRef(false);
+  const [inspectedCell, setInspectedCell] = useState<InspectedCell | null>(null);
 
   const activeItem = mapMode === "live" ? selectedLive : selectedAudit;
 
   const layersData = useMemo(() => {
     if (!activeItem) return null;
     const probGrid = activeProbGrid || activeItem.consensus_prob_grid;
-    const probFC = buildGridGeoJSON(activeItem.center_lat, activeItem.center_lon, probGrid, 0.035);
-    const t0FC = buildGridGeoJSON(activeItem.center_lat, activeItem.center_lon, activeItem.fire_grid_t0, 0.5);
-    const t1FC =
-      mapMode === "audit" && selectedAudit
-        ? buildGridGeoJSON(selectedAudit.center_lat, selectedAudit.center_lon, selectedAudit.ground_truth_grid_t1, 0.5)
-        : ({ type: "FeatureCollection", features: [] } as GeoJSON.FeatureCollection<GeoJSON.Polygon>);
+    const t0Grid = activeItem.fire_grid_t0;
+    const t1Grid = mapMode === "audit" && selectedAudit ? selectedAudit.ground_truth_grid_t1 : null;
+
+    const probFC = buildGridGeoJSON(
+      activeItem.center_lat,
+      activeItem.center_lon,
+      probGrid,
+      0.035,
+      probGrid,
+      t0Grid,
+      t1Grid
+    );
+    const t0FC = buildGridGeoJSON(
+      activeItem.center_lat,
+      activeItem.center_lon,
+      t0Grid,
+      0.5,
+      probGrid,
+      t0Grid,
+      t1Grid
+    );
+    const t1FC = t1Grid
+      ? buildGridGeoJSON(
+          activeItem.center_lat,
+          activeItem.center_lon,
+          t1Grid,
+          0.5,
+          probGrid,
+          t0Grid,
+          t1Grid
+        )
+      : ({ type: "FeatureCollection", features: [] } as GeoJSON.FeatureCollection<GeoJSON.Polygon>);
     const windFC = buildWindLineGeoJSON(
       activeItem.center_lat,
       activeItem.center_lon,
@@ -153,6 +221,11 @@ export default function FireMap({
     );
     return { probFC, t0FC, t1FC, windFC };
   }, [activeItem, activeProbGrid, mapMode, selectedAudit]);
+
+  // Clear cell popup when switching fire cluster or mode
+  useEffect(() => {
+    setInspectedCell(null);
+  }, [activeItem?.cluster_id, mapMode]);
 
   // Initialize MapLibre GL once
   useEffect(() => {
@@ -169,7 +242,14 @@ export default function FireMap({
               "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
             ],
             tileSize: 256,
-            attribution: "Satellite © Esri · Fire Data © NASA LANCE FIRMS · Weather © Open-Meteo",
+            attribution: "Satellite & Places © Esri · Fire Data © NASA LANCE FIRMS · Weather © Open-Meteo",
+          },
+          "esri-roads": {
+            type: "raster",
+            tiles: [
+              "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}",
+            ],
+            tileSize: 256,
           },
           "esri-labels": {
             type: "raster",
@@ -185,16 +265,10 @@ export default function FireMap({
             type: "raster",
             source: "esri-sat",
             paint: {
-              "raster-brightness-max": 0.62,
-              "raster-contrast": 0.22,
-              "raster-saturation": -0.25,
+              "raster-brightness-max": 0.66,
+              "raster-contrast": 0.18,
+              "raster-saturation": -0.2,
             },
-          },
-          {
-            id: "labels-overlay",
-            type: "raster",
-            source: "esri-labels",
-            paint: { "raster-opacity": 0.78 },
           },
         ],
       },
@@ -237,7 +311,7 @@ export default function FireMap({
             ["linear"],
             ["get", "val"],
             0.035,
-            0.18,
+            0.22,
             0.25,
             0.52,
             0.8,
@@ -251,8 +325,8 @@ export default function FireMap({
         source: "prob-grid",
         paint: {
           "line-color": "#fb923c",
-          "line-width": 0.6,
-          "line-opacity": 0.35,
+          "line-width": 0.65,
+          "line-opacity": 0.38,
         },
       });
 
@@ -296,6 +370,20 @@ export default function FireMap({
         },
       });
 
+      // Add roads & town place labels ABOVE fire polygons so towns and highways stay legible
+      map.addLayer({
+        id: "roads-overlay",
+        type: "raster",
+        source: "esri-roads",
+        paint: { "raster-opacity": 0.45 },
+      });
+      map.addLayer({
+        id: "labels-overlay",
+        type: "raster",
+        source: "esri-labels",
+        paint: { "raster-opacity": 0.92 },
+      });
+
       map.addSource("wind-line", { type: "geojson", data: emptyFC });
       map.addLayer({
         id: "wind-vector",
@@ -306,6 +394,35 @@ export default function FireMap({
           "line-width": 3,
           "line-opacity": 0.92,
         },
+      });
+
+      // Interactive cell inspection on tap/click
+      const interactiveLayers = ["t0-fill", "t1-truth-fill", "prob-fill"];
+      map.on("click", (e) => {
+        const feats = map.queryRenderedFeatures(e.point, { layers: interactiveLayers });
+        if (!feats.length) {
+          setInspectedCell(null);
+          return;
+        }
+        const p = feats[0].properties as Record<string, string | number>;
+        setInspectedCell({
+          lat: Number(p.cell_lat),
+          lon: Number(p.cell_lon),
+          distKm: Number(p.dist_km),
+          compass: String(p.compass || "CENTER"),
+          probPct: Number(p.prob_pct),
+          burningNow: Number(p.t0_burning) === 1,
+          burnedAtT1: Number(p.t1_burned) === 1,
+        });
+      });
+
+      interactiveLayers.forEach((layerId) => {
+        map.on("mouseenter", layerId, () => {
+          map.getCanvas().style.cursor = "pointer";
+        });
+        map.on("mouseleave", layerId, () => {
+          map.getCanvas().style.cursor = "";
+        });
       });
     });
 
@@ -356,9 +473,9 @@ export default function FireMap({
     if (!map || !activeItem) return;
     map.flyTo({
       center: [activeItem.center_lon, activeItem.center_lat],
-      zoom: 10.6,
-      pitch: 46,
-      bearing: -10,
+      zoom: 10.4,
+      pitch: 44,
+      bearing: -8,
       duration: 1200,
       essential: true,
     });
@@ -393,11 +510,12 @@ export default function FireMap({
         mapMode === "audit" ? "bg-emerald-400" : "bg-orange-400"
       }`;
 
+      const place = shortPlaceLabel(item);
       const label = document.createElement("span");
       label.textContent =
         mapMode === "live"
-          ? `${item.region.split(" ")[0]} · ${(item as LiveForecast).max_frp.toFixed(0)} MW`
-          : `${item.region.split(" ")[0]} · +${Math.round((item as VerifiedRound).consensus_skill_vs_static * 100)}% Skill`;
+          ? `${place} · ${(item as LiveForecast).max_frp.toFixed(0)} MW`
+          : `${place} · +${Math.round((item as VerifiedRound).consensus_skill_vs_static * 100)}%`;
 
       el.appendChild(dot);
       el.appendChild(label);
@@ -428,31 +546,77 @@ export default function FireMap({
     });
   };
 
+  const handleContextZoom = () => {
+    if (!activeItem) return;
+    mapRef.current?.flyTo({
+      center: [activeItem.center_lon, activeItem.center_lat],
+      zoom: 7.4,
+      pitch: 15,
+      bearing: 0,
+      duration: 900,
+    });
+  };
+
+  const handleFireZoom = () => {
+    if (!activeItem) return;
+    mapRef.current?.flyTo({
+      center: [activeItem.center_lon, activeItem.center_lat],
+      zoom: 10.6,
+      pitch: 44,
+      bearing: -8,
+      duration: 900,
+    });
+  };
+
   return (
     <div className="relative h-full w-full overflow-hidden rounded-2xl border border-zinc-800/90 bg-zinc-950">
       <div ref={containerRef} className="h-full w-full" />
 
       {/* Top-Left Map Controls & Legend */}
-      <div className="pointer-events-none absolute left-3 top-3 flex flex-col gap-2">
-        <div className="pointer-events-auto flex items-center gap-2">
+      <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleResetOverview}
-            className="rounded-lg border border-zinc-700/80 bg-zinc-950/85 px-3 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur-md transition hover:border-orange-400/70 hover:text-white cursor-pointer"
+            className="rounded-lg border border-zinc-700/80 bg-zinc-950/85 px-2.5 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur-md transition hover:border-orange-400/70 hover:text-white cursor-pointer"
           >
-            Australia Overview
+            Australia
           </button>
           {activeItem && (
-            <div className="rounded-lg border border-zinc-800 bg-zinc-950/85 px-3 py-1.5 text-xs text-zinc-300 backdrop-blur-md">
-              <span className="font-semibold text-orange-300">{activeItem.region}</span> ·{" "}
-              <span className="font-mono text-[11px] text-zinc-400">
-                {activeItem.center_lat.toFixed(3)}, {activeItem.center_lon.toFixed(3)}
-              </span>
-            </div>
+            <>
+              <button
+                type="button"
+                onClick={handleContextZoom}
+                className="rounded-lg border border-zinc-700/80 bg-zinc-950/85 px-2.5 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur-md transition hover:border-sky-400/70 hover:text-white cursor-pointer"
+              >
+                Nearby Towns
+              </button>
+              <button
+                type="button"
+                onClick={handleFireZoom}
+                className="rounded-lg border border-zinc-700/80 bg-zinc-950/85 px-2.5 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur-md transition hover:border-orange-400/70 hover:text-white cursor-pointer"
+              >
+                1 km Grid
+              </button>
+              <a
+                href={`https://www.google.com/maps/search/?api=1&query=${activeItem.center_lat},${activeItem.center_lon}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs text-zinc-200 backdrop-blur-md transition hover:border-orange-400/70"
+                title="Open exact fire location in Google Maps"
+              >
+                <span className="font-semibold text-orange-300">
+                  {activeItem.location_name || activeItem.region}
+                </span>
+                <span className="ml-2 font-mono text-[10px] text-sky-300 underline decoration-sky-400/60">
+                  Maps ↗
+                </span>
+              </a>
+            </>
           )}
         </div>
 
-        <div className="pointer-events-auto flex flex-wrap items-center gap-3 rounded-lg border border-zinc-800/90 bg-zinc-950/80 px-3 py-1.5 text-[11px] text-zinc-300 backdrop-blur-md">
+        <div className="pointer-events-auto flex w-fit flex-wrap items-center gap-3 rounded-lg border border-zinc-800/90 bg-zinc-950/80 px-3 py-1.5 text-[11px] text-zinc-300 backdrop-blur-md">
           <span className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-xs border border-yellow-200 bg-yellow-300/80" />
             Active VIIRS (T0)
@@ -471,8 +635,65 @@ export default function FireMap({
               Actual NASA Pass (T+12h)
             </span>
           )}
+          <span className="hidden text-[10px] text-zinc-400 sm:inline">· Tap any 1 km cell for details</span>
         </div>
       </div>
+
+      {/* Interactive Cell Inspector Card (opens on tapping any 1 km square) */}
+      {inspectedCell && activeItem && (
+        <div className="pointer-events-auto absolute bottom-3 left-14 right-3 z-20 max-w-sm rounded-xl border border-orange-500/40 bg-zinc-950/95 p-3 text-xs shadow-2xl backdrop-blur-xl sm:left-auto sm:right-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {inspectedCell.burningNow ? (
+                  <span className="rounded bg-yellow-400/20 px-1.5 py-0.5 text-[10px] font-bold text-yellow-300">
+                    BURNING NOW (NASA VIIRS)
+                  </span>
+                ) : (
+                  <span className="rounded bg-orange-500/20 px-1.5 py-0.5 text-[10px] font-bold text-orange-300">
+                    12H SPREAD FORECAST: {inspectedCell.probPct.toFixed(1)}%
+                  </span>
+                )}
+                {mapMode === "audit" && inspectedCell.burnedAtT1 && (
+                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                    CONFIRMED BURNED (T+12H)
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 font-semibold text-zinc-100">
+                {activeItem.location_name || activeItem.region}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInspectedCell(null)}
+              className="rounded px-1.5 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-white cursor-pointer"
+              aria-label="Close cell details"
+            >
+              ✕
+            </button>
+          </div>
+          <p className="mt-1.5 text-[11px] text-zinc-400">
+            {inspectedCell.distKm < 0.25
+              ? "Center of active satellite hotspot · 1 km × 1 km cell"
+              : `${inspectedCell.distKm.toFixed(1)} km ${inspectedCell.compass} of active fire center · 1 km × 1 km cell`}
+            {inspectedCell.burningNow && ` · 12h persistence/spread prob: ${inspectedCell.probPct.toFixed(1)}%`}
+          </p>
+          <div className="mt-2 flex items-center justify-between gap-2 border-t border-zinc-800 pt-2">
+            <span className="font-mono text-[10px] text-zinc-400">
+              {inspectedCell.lat.toFixed(4)}, {inspectedCell.lon.toFixed(4)}
+            </span>
+            <a
+              href={`https://www.google.com/maps/search/?api=1&query=${inspectedCell.lat},${inspectedCell.lon}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="rounded-md bg-orange-500/20 px-2 py-1 text-[11px] font-semibold text-orange-300 transition hover:bg-orange-500/35"
+            >
+              Open in Google Maps ↗
+            </a>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

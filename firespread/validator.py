@@ -9,6 +9,7 @@ from typing import Any
 from firespread.chain import BittensorChainClient, WeightSubmissionResult
 from firespread.config import CELL_SIZE_KM, GRID_SIZE
 from firespread.data.firms import FireCluster, extract_fire_clusters, fetch_firms_detections
+from firespread.data.geocode import resolve_location_name
 from firespread.data.grid import detections_to_grids
 from firespread.data.weather import fetch_elevation_grid, fetch_weather_batch, summarize_weather_window
 from firespread.miners import (
@@ -117,16 +118,19 @@ class FireSpreadValidator:
         coords = [(c.center_lat, c.center_lon) for c in top_clusters]
         weather_map = fetch_weather_batch(coords, past_days=8, forecast_days=2)
 
-        # Fetch elevation grids once per cluster
+        # Fetch elevation grids and human-readable place names once per cluster
         elev_map: dict[str, list[list[float]]] = {}
+        location_map: dict[str, str] = {}
         for c in top_clusters:
             elev_map[c.cluster_id] = fetch_elevation_grid(c.center_lat, c.center_lon)
+            location_map[c.cluster_id] = resolve_location_name(c.center_lat, c.center_lon, fallback_region=c.region)
 
         # 1. Collect real historical satellite overpass pairs (T0 -> T1, 5-16h gap) sorted chronologically
         raw_pairs: list[tuple[datetime, FireCluster, FireChallenge, list[list[float]], str]] = []
         for c in top_clusters:
             wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
             elev_grid = elev_map[c.cluster_id]
+            loc_name = location_map[c.cluster_id]
             pair_count = 0
             for i in range(len(c.passes) - 1):
                 p0 = c.passes[i]
@@ -163,6 +167,7 @@ class FireSpreadValidator:
                     weather=wx,
                     active_pixel_count=len(p0.detections),
                     max_frp=p0.max_frp,
+                    location_name=loc_name,
                 )
                 raw_pairs.append((p0.dt, c, ch, g1, p1.dt.isoformat()))
                 pair_count += 1
@@ -266,6 +271,7 @@ class FireSpreadValidator:
             g0, frp0 = detections_to_grids(last_pass.detections, lat0, lon0)
             wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
             wx_fwd = summarize_weather_window(wx_series, last_pass.dt, last_pass.dt + timedelta(hours=12))
+            loc_name = location_map.get(c.cluster_id) or resolve_location_name(lat0, lon0, fallback_region=c.region)
             ch_live = FireChallenge(
                 round_id=f"LIVE-{c.cluster_id}-{last_pass.dt.strftime('%Y%m%d%H%M')}",
                 cluster_id=c.cluster_id,
@@ -282,12 +288,13 @@ class FireSpreadValidator:
                 weather=wx_fwd,
                 active_pixel_count=len(last_pass.detections),
                 max_frp=last_pass.max_frp,
+                location_name=loc_name,
             )
             fcs = [m.forecast(ch_live) for m in self.miners]
             consensus = build_consensus_grid(fcs, norm_weights)
             high_risk_cells = sum(1 for row in consensus for v in row if v >= 0.18)
             risk_level, advisory = _plain_language_advisory(
-                region=c.region,
+                region=loc_name,
                 wind_speed_kmh=wx_fwd.wind_speed_kmh,
                 wind_to_deg=wx_fwd.wind_to_deg,
                 temp_c=wx_fwd.temp_c,
@@ -316,6 +323,7 @@ class FireSpreadValidator:
                     "round_id": ch_live.round_id,
                     "cluster_id": c.cluster_id,
                     "region": c.region,
+                    "location_name": loc_name,
                     "center_lat": round(lat0, 5),
                     "center_lon": round(lon0, 5),
                     "t0_utc": last_pass.dt.isoformat(),

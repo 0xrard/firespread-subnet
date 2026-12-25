@@ -267,10 +267,20 @@ export default function FireSpreadDashboard() {
                     <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
                       Selected Active Bushfire
                     </div>
-                    <h2 className="mt-0.5 text-lg font-bold text-white">{selectedLive.region}</h2>
+                    <h2 className="mt-0.5 text-base font-bold text-white">
+                      {selectedLive.location_name || selectedLive.region}
+                    </h2>
+                    <a
+                      href={`https://www.google.com/maps/search/?api=1&query=${selectedLive.center_lat},${selectedLive.center_lon}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-0.5 inline-flex items-center gap-1 font-mono text-[11px] text-sky-400 hover:text-sky-300"
+                    >
+                      {selectedLive.center_lat.toFixed(4)}, {selectedLive.center_lon.toFixed(4)} · Open in Google Maps ↗
+                    </a>
                   </div>
                   <span
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                    className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${
                       selectedLive.risk_level === "EXTREME"
                         ? "border border-red-500/50 bg-red-500/20 text-red-300"
                         : selectedLive.risk_level === "HIGH"
@@ -384,13 +394,15 @@ export default function FireSpreadDashboard() {
                           }`}
                         >
                           <div>
-                            <div className="text-xs font-semibold text-white">{lf.region}</div>
+                            <div className="text-xs font-semibold text-white">
+                              {lf.location_name || lf.region}
+                            </div>
                             <div className="mt-0.5 text-[11px] text-zinc-400">
                               {lf.active_pixel_count} active pixels · {lf.spread_km_7d.toFixed(1)} km 7d spread ·{" "}
                               {lf.max_frp.toFixed(0)} MW
                             </div>
                           </div>
-                          <span className="rounded-md bg-zinc-900 px-2 py-1 font-mono text-[10px] font-semibold text-orange-300">
+                          <span className="shrink-0 rounded-md bg-zinc-900 px-2 py-1 font-mono text-[10px] font-semibold text-orange-300">
                             {degToCompass(lf.weather.wind_to_deg)} {lf.weather.wind_speed_kmh.toFixed(0)}kph
                           </span>
                         </button>
@@ -410,7 +422,9 @@ export default function FireSpreadDashboard() {
                           }`}
                         >
                           <div>
-                            <div className="text-xs font-semibold text-white">{vr.region}</div>
+                            <div className="text-xs font-semibold text-white">
+                              {vr.location_name || vr.region}
+                            </div>
                             <div className="mt-0.5 flex items-center gap-2 text-[11px] text-zinc-400">
                               <Clock className="h-3 w-3" />
                               {vr.horizon_hours.toFixed(1)}h gap · {vr.newly_ignited_cells} new cells
@@ -604,7 +618,7 @@ export default function FireSpreadDashboard() {
                   {snapshot.verified_rounds.map((r) => (
                     <tr key={r.round_id}>
                       <td className="py-2.5 pr-3">
-                        <div className="font-semibold text-white">{r.region}</div>
+                        <div className="font-semibold text-white">{r.location_name || r.region}</div>
                         <div className="font-mono text-[10px] text-zinc-500">{r.round_id}</div>
                       </td>
                       <td className="py-2.5 pr-3 font-mono text-zinc-300">{r.horizon_hours.toFixed(1)}h</td>

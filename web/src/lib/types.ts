@@ -22,6 +22,7 @@ export interface LiveForecast {
   round_id: string;
   cluster_id: string;
   region: string;
+  location_name?: string;
   center_lat: number;
   center_lon: number;
   t0_utc: string;
@@ -64,6 +65,7 @@ export interface VerifiedRound {
   round_id: string;
   cluster_id: string;
   region: string;
+  location_name?: string;
   center_lat: number;
   center_lon: number;
   t0_utc: string;

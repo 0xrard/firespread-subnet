@@ -192,6 +192,7 @@ def settle_round(
             miner_scores=[],
             commit_block=commit_block,
             settle_block=settle_block,
+            location_name=challenge.location_name or challenge.region,
         )
         return settlement, dict(prior_ema_scores)
 
@@ -298,5 +299,6 @@ def settle_round(
         miner_scores=details,
         commit_block=commit_block,
         settle_block=settle_block,
+        location_name=challenge.location_name or challenge.region,
     )
     return settlement, updated_ema
