@@ -13,7 +13,6 @@ import {
   ShieldCheck,
   Thermometer,
   Wind,
-  X,
 } from "lucide-react";
 import FireMap, { googleMapsSatelliteUrl } from "./FireMap";
 import { degToCompass, loadFireSpreadData } from "@/lib/data";
@@ -106,6 +105,7 @@ export default function FireSpreadDashboard() {
   const [fireSheetOpen, setFireSheetOpen] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
+  const sheetScrollRef = useRef<HTMLDivElement | null>(null);
 
   const handleOpenLiveFire = useCallback((lf: LiveForecast) => {
     setSelectedLive(lf);
@@ -127,6 +127,10 @@ export default function FireSpreadDashboard() {
   }, []);
 
   const handleSheetTouchStart = (e: React.TouchEvent) => {
+    if ((sheetScrollRef.current?.scrollTop ?? 0) > 2) {
+      dragStartYRef.current = null;
+      return;
+    }
     dragStartYRef.current = e.touches[0].clientY;
   };
 
@@ -135,11 +139,13 @@ export default function FireSpreadDashboard() {
     const dy = e.touches[0].clientY - dragStartYRef.current;
     if (dy > 0) {
       setSheetDragY(dy);
+    } else {
+      setSheetDragY(0);
     }
   };
 
   const handleSheetTouchEnd = () => {
-    if (sheetDragY > 65) {
+    if (sheetDragY > 55) {
       handleCloseSheet();
     } else {
       setSheetDragY(0);
@@ -520,12 +526,15 @@ export default function FireSpreadDashboard() {
                 transition: sheetDragY === 0 ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
               }}
             >
-              <div className="max-h-[72vh] overflow-y-auto rounded-t-3xl border-x border-t border-white/15 bg-[#121620]/96 px-4 pb-5 pt-2 shadow-[0_-16px_50px_rgba(0,0,0,0.7)] backdrop-blur-xl">
+              <div
+                ref={sheetScrollRef}
+                onTouchStart={handleSheetTouchStart}
+                onTouchMove={handleSheetTouchMove}
+                onTouchEnd={handleSheetTouchEnd}
+                className="max-h-[72vh] overflow-y-auto overscroll-contain rounded-t-3xl border-x border-t border-white/15 bg-[#121620]/96 px-4 pb-5 pt-2 shadow-[0_-16px_50px_rgba(0,0,0,0.7)] backdrop-blur-xl"
+              >
                 {/* Swipe-down Handle Bar (drag down or tap to drop down) */}
                 <div
-                  onTouchStart={handleSheetTouchStart}
-                  onTouchMove={handleSheetTouchMove}
-                  onTouchEnd={handleSheetTouchEnd}
                   onClick={handleCloseSheet}
                   role="button"
                   tabIndex={0}
@@ -533,40 +542,29 @@ export default function FireSpreadDashboard() {
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") handleCloseSheet();
                   }}
-                  className="flex w-full cursor-grab items-center justify-center py-2 active:cursor-grabbing"
+                  className="flex w-full touch-none cursor-grab items-center justify-center py-2.5 active:cursor-grabbing"
                 >
-                  <div className="h-1.5 w-11 rounded-full bg-zinc-600/90" />
+                  <div className="h-1.5 w-12 rounded-full bg-zinc-500/90" />
                 </div>
 
                 {mapMode === "live" && selectedLive && liveRisk ? (
                   <div>
                     {/* Header matching Google Maps Wildfire Sheet */}
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-600 text-white shadow-sm">
-                          <Flame className="h-5 w-5" />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="text-lg font-bold tracking-tight text-white">
-                              {liveRisk.title}
-                            </h3>
-                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${liveRisk.badge}`}>
-                              {selectedLive.risk_level}
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-zinc-400">{liveRisk.subtitle}</p>
-                        </div>
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-600 text-white shadow-sm">
+                        <Flame className="h-5 w-5" />
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={handleCloseSheet}
-                        aria-label="Close fire details"
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/8 text-zinc-300 transition hover:bg-white/15 hover:text-white cursor-pointer"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-lg font-bold tracking-tight text-white">
+                            {liveRisk.title}
+                          </h3>
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${liveRisk.badge}`}>
+                            {selectedLive.risk_level}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-zinc-400">{liveRisk.subtitle}</p>
+                      </div>
                     </div>
 
                     {/* Google-Maps-style compact status strip */}
@@ -709,31 +707,21 @@ export default function FireSpreadDashboard() {
                 ) : selectedAudit ? (
                   <div>
                     {/* Verified NASA Proof Sheet */}
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
-                          <ShieldCheck className="h-5 w-5" />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="text-base font-bold text-white">Verified by NASA</h3>
-                            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                              +{Math.round(selectedAudit.consensus_skill_vs_static * 100)}% skill
-                            </span>
-                          </div>
-                          <p className="text-[11px] text-zinc-400">
-                            Checked {selectedAudit.horizon_hours.toFixed(0)}h later against real satellite overpass
-                          </p>
-                        </div>
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
+                        <ShieldCheck className="h-5 w-5" />
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleCloseSheet}
-                        aria-label="Close proof details"
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/8 text-zinc-300 transition hover:bg-white/15 hover:text-white cursor-pointer"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-base font-bold text-white">Verified by NASA</h3>
+                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                            +{Math.round(selectedAudit.consensus_skill_vs_static * 100)}% skill
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-zinc-400">
+                          Checked {selectedAudit.horizon_hours.toFixed(0)}h later against real satellite overpass
+                        </p>
+                      </div>
                     </div>
 
                     <div className="mt-3">
