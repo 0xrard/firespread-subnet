@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -11,6 +11,7 @@ import {
   Flame,
   Layers,
   Radio,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Thermometer,
@@ -23,6 +24,7 @@ import type { FireSpreadSnapshot, LiveForecast, VerifiedRound } from "@/lib/type
 export default function FireSpreadDashboard() {
   const [snapshot, setSnapshot] = useState<FireSpreadSnapshot | null>(null);
   const [dataSource, setDataSource] = useState<"supabase" | "snapshot">("snapshot");
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [mainTab, setMainTab] = useState<"map" | "engine">("map");
@@ -32,21 +34,46 @@ export default function FireSpreadDashboard() {
   const [selectedMinerUid, setSelectedMinerUid] = useState<number | "consensus">("consensus");
   const [auditReveal, setAuditReveal] = useState<number>(85);
 
-  useEffect(() => {
-    loadFireSpreadData()
-      .then(({ data, source }) => {
-        setSnapshot(data);
-        setDataSource(source);
-        if (data.live_forecasts.length > 0) {
-          setSelectedLive(data.live_forecasts[0]);
+  const fetchLatest = useCallback(async (isInitial = false) => {
+    if (!isInitial) setRefreshing(true);
+    try {
+      const { data, source } = await loadFireSpreadData();
+      setSnapshot(data);
+      setDataSource(source);
+      setError(null);
+      setSelectedLive((prev) => {
+        if (!data.live_forecasts.length) return null;
+        if (prev) {
+          const match = data.live_forecasts.find((f) => f.cluster_id === prev.cluster_id);
+          if (match) return match;
         }
-        const firstVerified = data.verified_rounds.find((r) => !r.voided);
-        if (firstVerified) {
-          setSelectedAudit(firstVerified);
+        return data.live_forecasts[0];
+      });
+      setSelectedAudit((prev) => {
+        const valid = data.verified_rounds.filter((r) => !r.voided);
+        if (!valid.length) return null;
+        if (prev) {
+          const match = valid.find((r) => r.round_id === prev.round_id);
+          if (match) return match;
         }
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : "Failed to load data"));
+        return valid[0];
+      });
+    } catch (err) {
+      if (isInitial) {
+        setError(err instanceof Error ? err.message : "Failed to load data");
+      }
+    } finally {
+      setRefreshing(false);
+    }
   }, []);
+
+  useEffect(() => {
+    fetchLatest(true);
+    const timer = setInterval(() => {
+      fetchLatest(false);
+    }, 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [fetchLatest]);
 
   const activeProbGrid = useMemo(() => {
     if (mapMode === "audit") {
@@ -153,9 +180,19 @@ export default function FireSpreadDashboard() {
                 · Block #{st.current_block.toLocaleString()}
               </span>
             )}
-            <span className="hidden text-[11px] text-zinc-500 xl:inline">
-              · {dataSource === "supabase" ? "Supabase Live" : "NASA Live Snapshot"}
+            <span className="hidden text-[11px] text-zinc-400 md:inline">
+              · {dataSource === "supabase" ? "Supabase Live" : "NASA Snapshot"}
             </span>
+            <button
+              type="button"
+              onClick={() => fetchLatest(false)}
+              disabled={refreshing}
+              title="Refresh latest NASA VIIRS & Supabase data"
+              className="ml-0.5 rounded-full p-1 text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
+              aria-label="Refresh live data"
+            >
+              <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+            </button>
           </div>
         </div>
       </header>
