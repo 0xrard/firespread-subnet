@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from firespread.data.grid import extract_cell_features
+from firespread.data.grid import apply_land_mask, extract_cell_features
 from firespread.miners.base import BaseFireMiner
 from firespread.protocol import FireChallenge
 
@@ -53,5 +53,5 @@ class WindSlopePhysicsMiner(BaseFireMiner):
         )
         probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -12.0, 12.0)))
         probs = np.where(dist > 7.5, np.minimum(probs, 0.002), probs)
-        probs = np.clip(probs, 0.001, 0.92).reshape((n, n))
+        probs = apply_land_mask(np.clip(probs, 0.001, 0.92).reshape((n, n)), challenge)
         return [[round(float(probs[y, x]), 4) for x in range(n)] for y in range(n)]

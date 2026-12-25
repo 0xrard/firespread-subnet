@@ -58,23 +58,49 @@ def fetch_weather_batch(
         "timezone": "UTC",
     }
 
+    import json
     import time
+    from pathlib import Path
+
+    cache_path = Path(__file__).resolve().parent.parent.parent / "data" / "cache" / "weather_cache.json"
+    cache_key = f"{lat_str}|{lon_str}|{past_days}|{forecast_days}"
+    try:
+        if cache_path.exists():
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            entry = cached.get(cache_key)
+            if entry and (time.time() - float(entry.get("ts", 0))) < 1200:
+                data = entry["data"]
+                items = data if isinstance(data, list) else [data]
+                return {coord: _parse_hourly_series(item) for coord, item in zip(unique, items)}
+    except Exception:
+        pass
 
     last_exc: Exception | None = None
     data = None
-    for attempt in range(3):
+    for attempt in range(4):
         try:
             with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.1"}) as client:
                 resp = client.get(OPEN_METEO_FORECAST_URL, params=params)
+                if resp.status_code == 429 and attempt < 3:
+                    time.sleep(15 * (attempt + 1))
+                    continue
                 resp.raise_for_status()
                 data = resp.json()
                 break
         except Exception as exc:
             last_exc = exc
-            if attempt < 2:
-                time.sleep(2 * (attempt + 1))
+            if attempt < 3:
+                time.sleep(3 * (attempt + 1))
     if data is None:
-        raise RuntimeError(f"Open-Meteo weather fetch failed after 3 attempts: {last_exc}") from last_exc
+        raise RuntimeError(f"Open-Meteo weather fetch failed after retries: {last_exc}") from last_exc
+
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
+        existing[cache_key] = {"ts": time.time(), "data": data}
+        cache_path.write_text(json.dumps(existing), encoding="utf-8")
+    except Exception:
+        pass
 
     items = data if isinstance(data, list) else [data]
     result: dict[tuple[float, float], dict[datetime, dict[str, float]]] = {}
@@ -120,62 +146,119 @@ def summarize_weather_window(
     )
 
 
+def _load_elev_cache() -> dict[str, list[list[float]]]:
+    import json
+    from pathlib import Path
+
+    cache_path = Path(__file__).resolve().parent.parent.parent / "data" / "cache" / "elev_cache.json"
+    try:
+        if cache_path.exists():
+            data = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_elev_cache(cache: dict[str, list[list[float]]]) -> None:
+    import json
+    from pathlib import Path
+
+    cache_path = Path(__file__).resolve().parent.parent.parent / "data" / "cache" / "elev_cache.json"
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(cache), encoding="utf-8")
+    except Exception:
+        pass
+
+
+_ELEV_MEM_CACHE: dict[str, list[list[float]]] = {}
+
+
 def fetch_elevation_grid(
     center_lat: float,
     center_lon: float,
     grid_size: int = GRID_SIZE,
     cell_size_km: float = CELL_SIZE_KM,
-    timeout_s: float = 15.0,
+    timeout_s: float = 8.0,
+    fire_grid_t0: list[list[float]] | None = None,
 ) -> list[list[float]]:
-    """Fetch a 5x5 Copernicus 90m DEM coarse grid in 1 API call and bilinearly interpolate to 21x21."""
-    coarse_n = 5
-    radius_km = (grid_size // 2) * cell_size_km
+    """Fetch exact Copernicus 90m DEM elevation at 1 km resolution around active fire cells.
+
+    Samples every 1 km cell within <=6 km of any T0 burning cell (typically 70-120 cells = 1-2 fast
+    Open-Meteo Elevation calls). Ocean / bay cells return 0.0 m; land returns > 0.0 m.
+    Cells outside the active fire zone default to 10.0 m (generic land) and are suppressed by distance.
+    """
+    if not _ELEV_MEM_CACHE:
+        _ELEV_MEM_CACHE.update(_load_elev_cache())
+
+    cache_key = f"{center_lat:.2f},{center_lon:.2f},{grid_size}"
+    if cache_key in _ELEV_MEM_CACHE:
+        return _ELEV_MEM_CACHE[cache_key]
+
+    radius = grid_size // 2
     cos_lat = max(0.1, math.cos(math.radians(center_lat)))
 
-    lats: list[float] = []
-    lons: list[float] = []
-    for gy in range(coarse_n):
-        dy_km = -radius_km + (2.0 * radius_km * gy / (coarse_n - 1))
-        for gx in range(coarse_n):
-            dx_km = -radius_km + (2.0 * radius_km * gx / (coarse_n - 1))
-            lats.append(center_lat + dy_km / 111.32)
-            lons.append(center_lon + dx_km / (111.32 * cos_lat))
+    # Select exact 1 km cells to query (within 6.2 km of T0 hotspots, or inner 9x9 if no T0 grid given)
+    query_coords: list[tuple[int, int, float, float]] = []
+    fire_cells = (
+        [(fx, fy) for fy in range(grid_size) for fx in range(grid_size) if fire_grid_t0[fy][fx] > 0.0]
+        if fire_grid_t0 is not None
+        else [(radius, radius)]
+    )
+    if not fire_cells:
+        fire_cells = [(radius, radius)]
 
-    try:
-        with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.1"}) as client:
-            resp = client.get(
-                OPEN_METEO_ELEVATION_URL,
-                params={
-                    "latitude": ",".join(f"{v:.4f}" for v in lats),
-                    "longitude": ",".join(f"{v:.4f}" for v in lons),
-                },
-            )
-            resp.raise_for_status()
-            elevs = resp.json().get("elevation") or [0.0] * (coarse_n * coarse_n)
-    except Exception:
-        elevs = [0.0] * (coarse_n * coarse_n)
-
-    coarse = [
-        [float(elevs[r * coarse_n + c]) for c in range(coarse_n)]
-        for r in range(coarse_n)
-    ]
-
-    # Bilinear interpolation to grid_size x grid_size
-    out: list[list[float]] = []
     for y in range(grid_size):
-        fy = y * (coarse_n - 1) / (grid_size - 1)
-        y0 = min(int(fy), coarse_n - 2)
-        ty = fy - y0
-        row: list[float] = []
+        dy_km = (y - radius) * cell_size_km
+        lat = center_lat + dy_km / 111.32
         for x in range(grid_size):
-            fx = x * (coarse_n - 1) / (grid_size - 1)
-            x0 = min(int(fx), coarse_n - 2)
-            tx = fx - x0
-            v00 = coarse[y0][x0]
-            v10 = coarse[y0][x0 + 1]
-            v01 = coarse[y0 + 1][x0]
-            v11 = coarse[y0 + 1][x0 + 1]
-            v = (1 - tx) * (1 - ty) * v00 + tx * (1 - ty) * v10 + (1 - tx) * ty * v01 + tx * ty * v11
-            row.append(round(v, 1))
-        out.append(row)
+            if min(math.hypot(x - fx, y - fy) for fx, fy in fire_cells) <= 6.2:
+                dx_km = (x - radius) * cell_size_km
+                lon = center_lon + dx_km / (111.32 * cos_lat)
+                query_coords.append((x, y, lat, lon))
+
+    # Cap at 100 closest points so EVERY cluster finishes in 1 single fast HTTP request
+    if len(query_coords) > 100:
+        query_coords.sort(key=lambda item: min(math.hypot(item[0] - fx, item[1] - fy) for fx, fy in fire_cells))
+        query_coords = query_coords[:100]
+
+    out = [[10.0 for _ in range(grid_size)] for _ in range(grid_size)]
+    if not query_coords:
+        return out
+
+    import time
+
+    all_ok = False
+    try:
+        time.sleep(0.4)
+        with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.1"}) as client:
+            for attempt in range(2):
+                try:
+                    resp = client.get(
+                        OPEN_METEO_ELEVATION_URL,
+                        params={
+                            "latitude": ",".join(f"{lat:.4f}" for _, _, lat, _ in query_coords),
+                            "longitude": ",".join(f"{lon:.4f}" for _, _, _, lon in query_coords),
+                        },
+                    )
+                    if resp.status_code == 429 and attempt == 0:
+                        time.sleep(10)
+                        continue
+                    resp.raise_for_status()
+                    raw = resp.json().get("elevation")
+                    if isinstance(raw, list) and len(raw) == len(query_coords):
+                        for (x, y, _, _), val in zip(query_coords, raw):
+                            out[y][x] = round(float(val) if val is not None else 0.0, 1)
+                        all_ok = True
+                        break
+                except Exception:
+                    continue
+    except Exception:
+        all_ok = False
+
+    if all_ok:
+        _ELEV_MEM_CACHE[cache_key] = out
+        _save_elev_cache(_ELEV_MEM_CACHE)
     return out

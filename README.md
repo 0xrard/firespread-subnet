@@ -30,6 +30,7 @@ Wildfire dynamics vary dramatically by local fuel, slope, wind shifts, and atmos
    - **Simultaneous Sybil Clones** (`k` identical hotkeys within `15 ms`): **`1 / k²`** quadratic dilution (splitting into 4 Sybil seats shrinks total coalition reward to `0.25×`).
 4. **Cloud-Aware Voiding:** If Open-Meteo cloud cover exceeds `85%` during the satellite evaluation window, the round is safely voided so honest miners are never punished for satellite occlusion.
 5. **Reputation-Weighted Consensus:** Public map probabilities aggregate miner grids weighted strictly by EMA Yuma weights, isolating zero-weight adversaries.
+6. **1 km Coastline / Ocean Mask (Copernicus 90m DEM):** Every active 1 km fire cell is sampled against Copernicus 90m DEM so ocean and bay cells (`0 m` elevation) are physically masked to `0.0` spread probability, preventing coastal fires (e.g., Waychinicup National Park, Albany WA) from spilling into open water.
 
 ---
 

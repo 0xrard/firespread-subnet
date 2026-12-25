@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from firespread.data.grid import extract_cell_features
+from firespread.data.grid import apply_land_mask, extract_cell_features
 from firespread.miners.base import BaseFireMiner
 from firespread.protocol import FireChallenge
 
@@ -34,5 +34,5 @@ class IsotropicDiffusionMiner(BaseFireMiner):
                 np.where(dist <= 3.0, 0.032, np.where(dist <= 5.0, 0.009, 0.002)),
             ),
         )
-        probs = probs.reshape((n, n))
+        probs = apply_land_mask(probs.reshape((n, n)), challenge)
         return [[round(float(probs[y, x]), 4) for x in range(n)] for y in range(n)]

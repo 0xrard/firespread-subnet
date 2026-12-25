@@ -118,18 +118,15 @@ class FireSpreadValidator:
         coords = [(c.center_lat, c.center_lon) for c in top_clusters]
         weather_map = fetch_weather_batch(coords, past_days=8, forecast_days=2)
 
-        # Fetch elevation grids and human-readable place names once per cluster
-        elev_map: dict[str, list[list[float]]] = {}
+        # Resolve human-readable place names once per cluster
         location_map: dict[str, str] = {}
         for c in top_clusters:
-            elev_map[c.cluster_id] = fetch_elevation_grid(c.center_lat, c.center_lon)
             location_map[c.cluster_id] = resolve_location_name(c.center_lat, c.center_lon, fallback_region=c.region)
 
         # 1. Collect real historical satellite overpass pairs (T0 -> T1, 5-16h gap) sorted chronologically
         raw_pairs: list[tuple[datetime, FireCluster, FireChallenge, list[list[float]], str]] = []
         for c in top_clusters:
             wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
-            elev_grid = elev_map[c.cluster_id]
             loc_name = location_map[c.cluster_id]
             pair_count = 0
             for i in range(len(c.passes) - 1):
@@ -163,7 +160,7 @@ class FireSpreadValidator:
                     cell_size_km=CELL_SIZE_KM,
                     fire_grid_t0=g0,
                     frp_grid_t0=frp0,
-                    elevation_grid=elev_grid,
+                    elevation_grid=[],
                     weather=wx,
                     active_pixel_count=len(p0.detections),
                     max_frp=p0.max_frp,
@@ -176,6 +173,8 @@ class FireSpreadValidator:
 
         raw_pairs.sort(key=lambda item: item[0])
         selected_pairs = raw_pairs[-max_verified_rounds:]
+        for _, _, ch, _, _ in selected_pairs:
+            ch.elevation_grid = fetch_elevation_grid(ch.center_lat, ch.center_lon, fire_grid_t0=ch.fire_grid_t0)
 
         # Optional current chain block for realistic block stamping
         cur_block: int | None = None
@@ -284,7 +283,7 @@ class FireSpreadValidator:
                 cell_size_km=CELL_SIZE_KM,
                 fire_grid_t0=g0,
                 frp_grid_t0=frp0,
-                elevation_grid=elev_map[c.cluster_id],
+                elevation_grid=fetch_elevation_grid(lat0, lon0, fire_grid_t0=g0),
                 weather=wx_fwd,
                 active_pixel_count=len(last_pass.detections),
                 max_frp=last_pass.max_frp,

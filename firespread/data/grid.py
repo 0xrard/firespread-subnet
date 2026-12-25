@@ -73,6 +73,28 @@ def compute_roi_mask(
     return mask
 
 
+def compute_land_mask(
+    elevation_grid: list[list[float]],
+    fire_grid_t0: list[list[float]],
+) -> np.ndarray:
+    """Boolean mask of physically burnable land cells (blocks ocean/water where DEM == 0 m).
+
+    If `elevation_grid` is all <= 0.0 (e.g. synthetic flat test fixtures with no DEM data),
+    returns all-True so unit tests remain unaffected.
+    """
+    elev = np.asarray(elevation_grid, dtype=np.float64)
+    g0 = np.asarray(fire_grid_t0, dtype=np.float64)
+    if elev.size == 0 or float(np.max(elev)) <= 0.0:
+        return np.ones_like(g0, dtype=bool)
+    return (elev > 0.0) | (g0 > 0.0)
+
+
+def apply_land_mask(probs: np.ndarray, challenge: FireChallenge) -> np.ndarray:
+    """Zero out spread probability on ocean / non-burnable water cells."""
+    land = compute_land_mask(challenge.elevation_grid, challenge.fire_grid_t0)
+    return np.where(land, probs, 0.0)
+
+
 def extract_cell_features(challenge: FireChallenge) -> np.ndarray:
     """Build a (grid_size * grid_size, 12) feature matrix for a FireChallenge."""
     n = challenge.grid_size

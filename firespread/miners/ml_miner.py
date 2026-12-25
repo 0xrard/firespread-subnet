@@ -11,7 +11,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from firespread.data.grid import compute_roi_mask, extract_cell_features
+from firespread.data.grid import apply_land_mask, compute_roi_mask, extract_cell_features
 from firespread.miners.base import BaseFireMiner
 from firespread.protocol import FireChallenge
 
@@ -89,8 +89,8 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         else:
             probs = prior_probs
 
-        # Suppress far-field noise (>7km from any active pixel) smoothly
+        # Suppress far-field noise (>7km from any active pixel) smoothly and mask ocean water
         far_mask = X[:, 1] > 7.5
         probs = np.where(far_mask, np.minimum(probs, 0.002), probs)
-        probs = np.clip(probs, 0.001, 0.95).reshape((n, n))
+        probs = apply_land_mask(np.clip(probs, 0.001, 0.95).reshape((n, n)), challenge)
         return [[round(float(probs[y, x]), 4) for x in range(n)] for y in range(n)]

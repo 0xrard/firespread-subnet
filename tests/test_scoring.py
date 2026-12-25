@@ -172,3 +172,21 @@ def test_timeliness_multiplier_curve():
     assert abs(timeliness_multiplier(2750.0) - 0.75) < 1e-6
     assert abs(timeliness_multiplier(4000.0) - 0.5) < 1e-6
     assert timeliness_multiplier(4500.0) == 0.0
+
+
+def test_coastline_ocean_mask_blocks_water_spread():
+    ch, _ = _make_synthetic_challenge_and_truth(seed=55)
+    # Top half is land (40 m), bottom half (y < 10) is ocean (0.0 m)
+    ch.elevation_grid = [[0.0 if y < 10 else 40.0 for x in range(ch.grid_size)] for y in range(ch.grid_size)]
+    for miner in [
+        CalibratedSpatioMLMiner(1, "hk_ml"),
+        WindSlopePhysicsMiner(2, "hk_phys"),
+        IsotropicDiffusionMiner(3, "hk_iso"),
+    ]:
+        fc = miner.forecast(ch)
+        for y in range(10):
+            for x in range(ch.grid_size):
+                if ch.fire_grid_t0[y][x] == 0.0:
+                    assert fc.prob_grid[y][x] == 0.0
+        # Land cell adjacent to fire still has positive probability
+        assert fc.prob_grid[10][11] > 0.0
