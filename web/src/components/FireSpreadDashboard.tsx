@@ -7,7 +7,9 @@ import {
   CheckCircle2,
   Clock,
   CloudOff,
+  CloudRain,
   Compass,
+  Droplets,
   Flame,
   Layers,
   Radio,
@@ -360,6 +362,94 @@ export default function FireSpreadDashboard() {
                     </div>
                   </div>
                 </div>
+
+                {/* 24h Fire Weather, Rain Relief & Wind-Shift Timeline */}
+                {selectedLive.weather_outlook && selectedLive.weather_outlook.steps.length > 0 && (
+                  <div className="mt-3 rounded-xl border border-zinc-800/90 bg-zinc-950/75 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200">
+                        <CloudRain className="h-3.5 w-3.5 text-sky-400" />
+                        24h Fire Weather &amp; Rain Relief
+                      </span>
+                      <span className="font-mono text-[10px] text-zinc-400">
+                        {selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm / 24h
+                      </span>
+                    </div>
+
+                    {/* Rain Relief Status Pill */}
+                    <div
+                      className={`mt-2 flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug ${
+                        selectedLive.weather_outlook.rain_relief_level === "SUPPRESSION_LIKELY"
+                          ? "border-emerald-500/40 bg-emerald-950/40 text-emerald-200"
+                          : selectedLive.weather_outlook.rain_relief_level === "LIGHT_DAMPENING"
+                          ? "border-sky-500/40 bg-sky-950/40 text-sky-200"
+                          : "border-zinc-800 bg-zinc-900/70 text-zinc-300"
+                      }`}
+                    >
+                      <Droplets
+                        className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                          selectedLive.weather_outlook.rain_total_24h_mm >= 1.0
+                            ? "text-sky-400"
+                            : "text-zinc-500"
+                        }`}
+                      />
+                      <span>{selectedLive.weather_outlook.rain_relief_text}</span>
+                    </div>
+
+                    {/* Wind-Shift Alert Pill */}
+                    <div
+                      className={`mt-1.5 flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug ${
+                        selectedLive.weather_outlook.wind_shift_alert.detected
+                          ? "border-amber-500/45 bg-amber-950/35 text-amber-200"
+                          : "border-zinc-800/80 bg-zinc-900/50 text-zinc-400"
+                      }`}
+                    >
+                      <Wind
+                        className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                          selectedLive.weather_outlook.wind_shift_alert.detected
+                            ? "text-amber-400"
+                            : "text-sky-400/70"
+                        }`}
+                      />
+                      <span>{selectedLive.weather_outlook.wind_shift_alert.summary}</span>
+                    </div>
+
+                    {/* 3-Hour Scrollable Timeline */}
+                    <div className="mt-2.5 grid grid-cols-4 gap-1.5 sm:grid-cols-8 lg:grid-cols-4">
+                      {selectedLive.weather_outlook.steps.map((step) => {
+                        const hasRain = step.precip_3h_mm >= 0.2;
+                        return (
+                          <div
+                            key={step.offset_h}
+                            className={`flex flex-col items-center rounded-lg border px-1.5 py-1.5 text-center ${
+                              hasRain
+                                ? "border-sky-500/45 bg-sky-950/35"
+                                : "border-zinc-800/80 bg-zinc-900/60"
+                            }`}
+                          >
+                            <span className="font-mono text-[10px] font-semibold text-zinc-400">
+                              {step.offset_h === 0 ? "Now" : `+${step.offset_h}h`}
+                            </span>
+                            <span
+                              className={`mt-0.5 font-mono text-[10px] font-bold ${
+                                hasRain ? "text-sky-300" : "text-zinc-500"
+                              }`}
+                            >
+                              {hasRain ? `${step.precip_3h_mm.toFixed(1)}mm` : "0mm"}
+                            </span>
+                            <span className="mt-0.5 text-[11px] font-bold text-white">
+                              {step.temp_c.toFixed(0)}°
+                            </span>
+                            <span className="text-[9px] text-zinc-400">
+                              {degToCompass(step.wind_to_deg)} {step.wind_speed_kmh.toFixed(0)}k
+                            </span>
+                            <span className="text-[9px] text-zinc-500">RH {step.rh_pct.toFixed(0)}%</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Compare Individual Bittensor Miners on Map */}
                 <div className="mt-4">

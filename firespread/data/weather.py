@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -64,35 +64,43 @@ def fetch_weather_batch(
 
     cache_path = Path(__file__).resolve().parent.parent.parent / "data" / "cache" / "weather_cache.json"
     cache_key = f"{lat_str}|{lon_str}|{past_days}|{forecast_days}"
+    stale_data: Any = None
     try:
         if cache_path.exists():
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
             entry = cached.get(cache_key)
-            if entry and (time.time() - float(entry.get("ts", 0))) < 1200:
-                data = entry["data"]
-                items = data if isinstance(data, list) else [data]
-                return {coord: _parse_hourly_series(item) for coord, item in zip(unique, items)}
+            if entry:
+                age_s = time.time() - float(entry.get("ts", 0))
+                if age_s < 1800:
+                    data = entry["data"]
+                    items = data if isinstance(data, list) else [data]
+                    return {coord: _parse_hourly_series(item) for coord, item in zip(unique, items)}
+                if age_s < 21600:
+                    stale_data = entry["data"]
     except Exception:
         pass
 
     last_exc: Exception | None = None
     data = None
-    for attempt in range(4):
+    for attempt in range(3):
         try:
             with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.1"}) as client:
                 resp = client.get(OPEN_METEO_FORECAST_URL, params=params)
-                if resp.status_code == 429 and attempt < 3:
-                    time.sleep(15 * (attempt + 1))
+                if resp.status_code == 429 and attempt < 2:
+                    time.sleep(6 * (attempt + 1))
                     continue
                 resp.raise_for_status()
                 data = resp.json()
                 break
         except Exception as exc:
             last_exc = exc
-            if attempt < 3:
-                time.sleep(3 * (attempt + 1))
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
     if data is None:
-        raise RuntimeError(f"Open-Meteo weather fetch failed after retries: {last_exc}") from last_exc
+        if stale_data is not None:
+            data = stale_data
+        else:
+            raise RuntimeError(f"Open-Meteo weather fetch failed after retries: {last_exc}") from last_exc
 
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -144,6 +152,131 @@ def summarize_weather_window(
         cloud_cover_pct=sum(v["cloud"] for v in vals) / len(vals),
         precip_mm=sum(v["precip"] for v in vals),
     )
+
+
+def _deg_to_compass(deg: float) -> str:
+    dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+    return dirs[int(((deg + 22.5) % 360.0) // 45.0)]
+
+
+def _angle_diff_deg(a: float, b: float) -> float:
+    d = abs(a - b) % 360.0
+    return 360.0 - d if d > 180.0 else d
+
+
+def build_hourly_fire_outlook(
+    series: dict[datetime, dict[str, float]],
+    now_utc: datetime,
+    horizon_hours: int = 24,
+    step_hours: int = 3,
+) -> dict[str, Any]:
+    """Build a 24h fire-weather timeline with Rain Relief & Wind-Shift alerts from Open-Meteo hourly data."""
+    base_dt = now_utc.replace(minute=0, second=0, microsecond=0)
+    hourly_pts: list[tuple[int, datetime, dict[str, float]]] = []
+    for h in range(horizon_hours + 1):
+        t = base_dt + timedelta(hours=h)
+        if t in series:
+            hourly_pts.append((h, t, series[t]))
+
+    if not hourly_pts:
+        return {
+            "rain_total_24h_mm": 0.0,
+            "first_rain_in_hours": None,
+            "rain_relief_level": "DRY",
+            "rain_relief_text": "Weather timeline unavailable for this location.",
+            "wind_shift_alert": {"detected": False, "summary": "No wind shift data"},
+            "max_temp_24h_c": 0.0,
+            "min_rh_24h_pct": 0.0,
+            "max_wind_24h_kmh": 0.0,
+            "steps": [],
+        }
+
+    # Aggregate 24h totals & extremes across EVERY hour (so brief storms aren't missed)
+    rain_24h = sum(v["precip"] for h, _, v in hourly_pts if h < horizon_hours)
+    first_rain_h = next((h for h, _, v in hourly_pts if h < horizon_hours and v["precip"] >= 0.2), None)
+    max_temp = max(v["temp"] for _, _, v in hourly_pts)
+    min_rh = min(v["rh"] for _, _, v in hourly_pts)
+    max_wind = max(v["wspd"] for _, _, v in hourly_pts)
+
+    if rain_24h >= 5.0:
+        relief_level = "SUPPRESSION_LIKELY"
+        when = "now" if first_rain_h == 0 else f"in ~{first_rain_h}h"
+        relief_text = f"Rain {when} ({rain_24h:.1f} mm / 24h) — natural fire dampening likely."
+    elif rain_24h >= 1.0:
+        relief_level = "LIGHT_DAMPENING"
+        when = "now" if first_rain_h == 0 else f"in ~{first_rain_h}h"
+        relief_text = f"Light rain {when} ({rain_24h:.1f} mm / 24h) — may slow surface spread."
+    elif rain_24h >= 0.2:
+        relief_level = "TRACE"
+        when = "now" if first_rain_h == 0 else f"in ~{first_rain_h}h"
+        relief_text = f"Trace showers {when} ({rain_24h:.1f} mm) — unlikely to suppress fire."
+    else:
+        relief_level = "DRY"
+        relief_text = "0.0 mm rain forecast next 24h — dry conditions persist (no natural suppression)."
+
+    # Detect sharp wind-direction shift (>= 60 deg with wind >= 10 km/h)
+    base_push_deg = (hourly_pts[0][2]["wdir"] + 180.0) % 360.0
+    base_compass = _deg_to_compass(base_push_deg)
+    shift_info: dict[str, Any] = {
+        "detected": False,
+        "at_hour": None,
+        "from_compass": base_compass,
+        "to_compass": base_compass,
+        "speed_kmh": round(hourly_pts[0][2]["wspd"], 1),
+        "summary": f"Steady {base_compass} fire push next 24h (peak {max_wind:.0f} km/h)",
+    }
+    for h, _, v in hourly_pts[1:]:
+        if h > horizon_hours or v["wspd"] < 10.0:
+            continue
+        push_deg = (v["wdir"] + 180.0) % 360.0
+        if _angle_diff_deg(base_push_deg, push_deg) >= 60.0:
+            to_compass = _deg_to_compass(push_deg)
+            shift_info = {
+                "detected": True,
+                "at_hour": h,
+                "from_compass": base_compass,
+                "to_compass": to_compass,
+                "speed_kmh": round(v["wspd"], 1),
+                "summary": f"Wind shift {base_compass} → {to_compass} in ~{h}h ({v['wspd']:.0f} km/h) — spread flank may change",
+            }
+            break
+
+    # Build 3-hour summary buckets (+0h, +3h, ..., +21h)
+    steps: list[dict[str, Any]] = []
+    by_hour = {h: (t, v) for h, t, v in hourly_pts}
+    for offset in range(0, horizon_hours, step_hours):
+        bucket = [by_hour[h] for h in range(offset, offset + step_hours) if h in by_hour]
+        if not bucket:
+            continue
+        t0_bucket = bucket[0][0]
+        vals = [v for _, v in bucket]
+        ux = sum(math.sin(math.radians(v["wdir"] + 180.0)) * v["wspd"] for v in vals) / len(vals)
+        uy = sum(math.cos(math.radians(v["wdir"] + 180.0)) * v["wspd"] for v in vals) / len(vals)
+        push_deg = (math.degrees(math.atan2(ux, uy)) + 360.0) % 360.0
+        steps.append(
+            {
+                "offset_h": offset,
+                "utc_iso": t0_bucket.isoformat(),
+                "temp_c": round(sum(v["temp"] for v in vals) / len(vals), 1),
+                "rh_pct": round(sum(v["rh"] for v in vals) / len(vals), 0),
+                "wind_speed_kmh": round(math.hypot(ux, uy), 1),
+                "wind_to_deg": round(push_deg, 0),
+                "precip_3h_mm": round(sum(v["precip"] for v in vals), 2),
+                "cloud_cover_pct": round(sum(v["cloud"] for v in vals) / len(vals), 0),
+            }
+        )
+
+    return {
+        "rain_total_24h_mm": round(rain_24h, 2),
+        "first_rain_in_hours": first_rain_h,
+        "rain_relief_level": relief_level,
+        "rain_relief_text": relief_text,
+        "wind_shift_alert": shift_info,
+        "max_temp_24h_c": round(max_temp, 1),
+        "min_rh_24h_pct": round(min_rh, 0),
+        "max_wind_24h_kmh": round(max_wind, 1),
+        "steps": steps,
+    }
 
 
 def _load_elev_cache() -> dict[str, list[list[float]]]:

@@ -11,7 +11,12 @@ from firespread.config import CELL_SIZE_KM, GRID_SIZE
 from firespread.data.firms import FireCluster, extract_fire_clusters, fetch_firms_detections
 from firespread.data.geocode import resolve_location_name
 from firespread.data.grid import detections_cell_anchors, detections_to_grids
-from firespread.data.weather import fetch_elevation_grid, fetch_weather_batch, summarize_weather_window
+from firespread.data.weather import (
+    build_hourly_fire_outlook,
+    fetch_elevation_grid,
+    fetch_weather_batch,
+    summarize_weather_window,
+)
 from firespread.miners import (
     BaseFireMiner,
     CalibratedSpatioMLMiner,
@@ -343,6 +348,7 @@ class FireSpreadValidator:
                     "advisory_text": advisory,
                     "miner_agreement_pct": agreement_pct,
                     "weather": wx_fwd.to_dict(),
+                    "weather_outlook": build_hourly_fire_outlook(wx_series, now_utc),
                     "fire_grid_t0": g0,
                     "consensus_prob_grid": consensus,
                     "miner_forecasts": [

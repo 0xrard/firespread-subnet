@@ -18,6 +18,38 @@ export interface MinerForecastItem {
   prob_grid: number[][];
 }
 
+export interface WeatherOutlookStep {
+  offset_h: number;
+  utc_iso: string;
+  temp_c: number;
+  rh_pct: number;
+  wind_speed_kmh: number;
+  wind_to_deg: number;
+  precip_3h_mm: number;
+  cloud_cover_pct: number;
+}
+
+export interface WindShiftAlert {
+  detected: boolean;
+  at_hour?: number | null;
+  from_compass?: string;
+  to_compass?: string;
+  speed_kmh?: number;
+  summary: string;
+}
+
+export interface WeatherOutlook {
+  rain_total_24h_mm: number;
+  first_rain_in_hours: number | null;
+  rain_relief_level: "SUPPRESSION_LIKELY" | "LIGHT_DAMPENING" | "TRACE" | "DRY";
+  rain_relief_text: string;
+  wind_shift_alert: WindShiftAlert;
+  max_temp_24h_c: number;
+  min_rh_24h_pct: number;
+  max_wind_24h_kmh: number;
+  steps: WeatherOutlookStep[];
+}
+
 export interface LiveForecast {
   round_id: string;
   cluster_id: string;
@@ -39,6 +71,7 @@ export interface LiveForecast {
   advisory_text: string;
   miner_agreement_pct: number;
   weather: WeatherInfo;
+  weather_outlook?: WeatherOutlook;
   fire_grid_t0: number[][];
   consensus_prob_grid: number[][];
   miner_forecasts: MinerForecastItem[];
