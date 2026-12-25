@@ -207,6 +207,7 @@ export default function FireMap({
   const styleReadyRef = useRef(false);
   const [inspectedCell, setInspectedCell] = useState<InspectedCell | null>(null);
   const [showAttribution, setShowAttribution] = useState(false);
+  const [viewMode, setViewMode] = useState<"fire" | "region" | "australia">("fire");
 
   const activeItem = mapMode === "live" ? selectedLive : selectedAudit;
 
@@ -660,6 +661,11 @@ export default function FireMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !activeItem) return;
+    setViewMode("fire");
+    if (styleReadyRef.current && map.getLayer("roads-overlay")) {
+      map.setPaintProperty("roads-overlay", "raster-opacity", 0.42);
+      map.setPaintProperty("labels-overlay", "raster-opacity", 0.92);
+    }
     map.flyTo({
       center: [activeItem.center_lon, activeItem.center_lat],
       zoom: 10.3,
@@ -707,6 +713,19 @@ export default function FireMap({
 
       el.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        setViewMode("fire");
+        if (styleReadyRef.current && map.getLayer("roads-overlay")) {
+          map.setPaintProperty("roads-overlay", "raster-opacity", 0.42);
+          map.setPaintProperty("labels-overlay", "raster-opacity", 0.92);
+        }
+        map.flyTo({
+          center: [item.center_lon, item.center_lat],
+          zoom: 10.3,
+          pitch: 28,
+          bearing: 0,
+          duration: 900,
+          essential: true,
+        });
         if (mapMode === "live") {
           onSelectLive(item as LiveForecast);
         } else {
@@ -726,24 +745,74 @@ export default function FireMap({
   }, [liveForecasts, verifiedRounds, mapMode, selectedLive, selectedAudit, onSelectLive, onSelectAudit]);
 
   const handleResetOverview = () => {
-    mapRef.current?.flyTo({
-      center: [133.5, -28.0],
-      zoom: 4.0,
-      pitch: 18,
-      bearing: 0,
-      duration: 900,
-    });
+    const map = mapRef.current;
+    if (!map) return;
+    setInspectedCell(null);
+    setViewMode("australia");
+    if (styleReadyRef.current && map.getLayer("roads-overlay")) {
+      map.setPaintProperty("roads-overlay", "raster-opacity", 0.55);
+      map.setPaintProperty("labels-overlay", "raster-opacity", 1.0);
+    }
+    // Fit the full Australian continent cleanly on both mobile and desktop screens
+    map.fitBounds(
+      [
+        [112.0, -44.2],
+        [154.8, -10.2],
+      ],
+      {
+        padding: { top: 56, bottom: 52, left: 16, right: 44 },
+        pitch: 0,
+        bearing: 0,
+        duration: 900,
+        essential: true,
+      }
+    );
   };
 
   const handleContextZoom = () => {
-    if (!activeItem) return;
-    mapRef.current?.flyTo({
-      center: [activeItem.center_lon, activeItem.center_lat],
-      zoom: 7.4,
-      pitch: 10,
-      bearing: 0,
-      duration: 850,
-    });
+    const map = mapRef.current;
+    if (!map || !activeItem) return;
+    setInspectedCell(null);
+
+    // If already zoomed out (Nearby Towns or All Australia), fly right back to the active fire contour
+    if (viewMode !== "fire") {
+      setViewMode("fire");
+      if (styleReadyRef.current && map.getLayer("roads-overlay")) {
+        map.setPaintProperty("roads-overlay", "raster-opacity", 0.42);
+        map.setPaintProperty("labels-overlay", "raster-opacity", 0.92);
+      }
+      map.flyTo({
+        center: [activeItem.center_lon, activeItem.center_lat],
+        zoom: 10.3,
+        pitch: 28,
+        bearing: 0,
+        duration: 900,
+        essential: true,
+      });
+      return;
+    }
+
+    // Zoom out to ~350 km regional view & brighten roads + town labels so nearby towns are clearly visible
+    setViewMode("region");
+    if (styleReadyRef.current && map.getLayer("roads-overlay")) {
+      map.setPaintProperty("roads-overlay", "raster-opacity", 0.78);
+      map.setPaintProperty("labels-overlay", "raster-opacity", 1.0);
+    }
+    const latSpan = 2.6;
+    const lonSpan = 3.2;
+    map.fitBounds(
+      [
+        [activeItem.center_lon - lonSpan, activeItem.center_lat - latSpan],
+        [activeItem.center_lon + lonSpan, activeItem.center_lat + latSpan],
+      ],
+      {
+        padding: { top: 54, bottom: 50, left: 20, right: 44 },
+        pitch: 0,
+        bearing: 0,
+        duration: 850,
+        essential: true,
+      }
+    );
   };
 
   return (
@@ -756,7 +825,11 @@ export default function FireMap({
           <button
             type="button"
             onClick={handleResetOverview}
-            className="rounded-full border border-white/15 bg-zinc-950/80 px-3 py-1.5 text-xs font-medium text-zinc-100 backdrop-blur-md transition hover:bg-zinc-900 cursor-pointer"
+            className={`rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition cursor-pointer ${
+              viewMode === "australia"
+                ? "border-white bg-white text-zinc-950"
+                : "border-white/15 bg-zinc-950/80 text-zinc-100 hover:bg-zinc-900"
+            }`}
           >
             All Australia
           </button>
@@ -764,9 +837,15 @@ export default function FireMap({
             <button
               type="button"
               onClick={handleContextZoom}
-              className="rounded-full border border-white/15 bg-zinc-950/80 px-3 py-1.5 text-xs font-medium text-zinc-200 backdrop-blur-md transition hover:bg-zinc-900 cursor-pointer"
+              className={`rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition cursor-pointer ${
+                viewMode === "region"
+                  ? "border-orange-400/70 bg-orange-500/20 text-orange-200 hover:bg-orange-500/30"
+                  : viewMode === "australia"
+                  ? "border-orange-400/50 bg-zinc-950/85 text-orange-200 hover:bg-zinc-900"
+                  : "border-white/15 bg-zinc-950/80 text-zinc-200 hover:bg-zinc-900"
+              }`}
             >
-              Nearby Towns
+              {viewMode === "fire" ? "Nearby Towns" : "Zoom to Fire"}
             </button>
           )}
         </div>
