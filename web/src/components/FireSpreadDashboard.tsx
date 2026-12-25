@@ -88,6 +88,30 @@ function formatUpdatedAgo(iso: string): string {
   return `Updated ${Math.round(hrs / 24)}d ago`;
 }
 
+function estimateAreaStats(
+  t0Grid: number[][],
+  probGrid: number[][] | null
+): { activeKm2: number; riskKm2: number; riskAcres: number } {
+  let activeKm2 = 0;
+  for (const row of t0Grid) {
+    for (const v of row) {
+      if (v >= 0.5) activeKm2 += 1;
+    }
+  }
+  activeKm2 = Math.max(1, activeKm2);
+
+  let riskKm2 = 0;
+  const grid = probGrid || t0Grid;
+  for (const row of grid) {
+    for (const v of row) {
+      if (v >= 0.08) riskKm2 += 1;
+    }
+  }
+  riskKm2 = Math.max(activeKm2, riskKm2);
+  const riskAcres = Math.round((riskKm2 * 247.105) / 50) * 50;
+  return { activeKm2, riskKm2, riskAcres };
+}
+
 export default function FireSpreadDashboard() {
   const [snapshot, setSnapshot] = useState<FireSpreadSnapshot | null>(null);
   const [dataSource, setDataSource] = useState<"supabase" | "snapshot">("snapshot");
@@ -584,7 +608,7 @@ export default function FireSpreadDashboard() {
                       </span>
                     </div>
 
-                    {/* Location & Satellite Source */}
+                    {/* Location, Satellite Source & Estimated Area */}
                     <div className="mt-3">
                       <div className="text-sm font-semibold text-white">
                         {selectedLive.location_name || selectedLive.region}
@@ -592,6 +616,17 @@ export default function FireSpreadDashboard() {
                       <div className="text-xs text-zinc-400">
                         From NASA VIIRS satellites · {selectedLive.active_pixel_count} hotspots detected
                       </div>
+                      {(() => {
+                        const area = estimateAreaStats(selectedLive.fire_grid_t0, activeProbGrid);
+                        return (
+                          <div className="mt-1.5 text-xs font-medium text-zinc-200">
+                            Active front ~{area.activeKm2} km² ·{" "}
+                            <span className="text-orange-300">
+                              12h spread risk ~{area.riskKm2} km² (~{area.riskAcres.toLocaleString("en-US")} acres)
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Clean 3-Stat Plain Strip */}
