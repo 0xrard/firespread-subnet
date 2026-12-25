@@ -17,24 +17,24 @@
     },
     "miner_physics": {
       "hotkey": "5CMJ4BpunR3tDeb3RZFZL53EysLveJvWcK6ZouSfoedbkUm6",
-      "uid": null,
-      "extrinsic_id": "8737089-0007"
+      "uid": 2,
+      "extrinsic_id": "8739960-0007"
     },
     "miner_iso": {
       "hotkey": "5FQxp5a1iNtpthGS5RqWW9LTSaZnMcF9j9RhSVxCoFfovDeB",
-      "uid": null,
-      "extrinsic_id": "8737093-0007"
+      "uid": 3,
+      "extrinsic_id": "8739965-0008"
     },
     "miner_lazy": {
       "hotkey": "5EhBmKFPv5UycpSmUYYLTUzmsKK5N3dFSBScBcate1oQ26iD",
-      "uid": null,
-      "extrinsic_id": "8737098-0007"
+      "uid": 4,
+      "extrinsic_id": "8739971-0007"
     }
   },
   "identity_set": true,
   "stake_added": false,
   "start_call": true,
-  "last_weights_tx": "8737295-0006",
+  "last_weights_tx": "8740022-0007",
   "last_weights_mode": "commit_weights",
-  "last_weights_block": 8737295
+  "last_weights_block": 8740020
 }
