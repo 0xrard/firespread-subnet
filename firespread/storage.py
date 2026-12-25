@@ -19,7 +19,16 @@ class FireSpreadStorage:
     ) -> None:
         self.snapshot_paths = snapshot_paths or []
         self.supabase_url = (supabase_url or os.getenv("SUPABASE_URL", "")).rstrip("/")
-        self.supabase_key = supabase_key or os.getenv("SUPABASE_SERVICE_KEY", "")
+        candidates = [
+            supabase_key or "",
+            os.getenv("SUPABASE_SERVICE_KEY_BARU", ""),
+            os.getenv("SUPABASE_SECRET_KEY", ""),
+            os.getenv("SUPABASE_SERVICE_KEY", ""),
+        ]
+        self.supabase_key = next(
+            (c for c in candidates if c and not c.startswith("sb_publishable_")),
+            next((c for c in candidates if c), ""),
+        )
 
     def write_snapshot(self, payload: dict[str, Any]) -> list[str]:
         written: list[str] = []
@@ -37,10 +46,11 @@ class FireSpreadStorage:
 
         headers = {
             "apikey": self.supabase_key,
-            "Authorization": f"Bearer {self.supabase_key}",
             "Content-Type": "application/json",
             "Prefer": "resolution=merge-duplicates",
         }
+        if not self.supabase_key.startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {self.supabase_key}"
         status: dict[str, Any] = {"synced": True, "tables": {}}
 
         with httpx.Client(timeout=15.0, headers=headers) as client:
@@ -63,7 +73,7 @@ class FireSpreadStorage:
                     }
                 ],
             )
-            status["tables"]["subnet_status"] = r1.status_code
+            status["tables"]["subnet_status"] = r1.status_code if r1.is_success else f"{r1.status_code}: {r1.text[:160]}"
 
             # 2. Miner leaderboard
             miners = payload.get("miner_leaderboard", [])
