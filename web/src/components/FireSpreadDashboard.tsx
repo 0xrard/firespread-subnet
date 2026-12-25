@@ -127,9 +127,11 @@ export default function FireSpreadDashboard() {
       <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#07090e]/90 backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500 to-red-600 shadow-lg shadow-orange-600/25">
-              <Flame className="h-5 w-5 text-white" />
-            </div>
+            <img
+              src="/logo.jpg"
+              alt="FireSpread logo"
+              className="h-10 w-10 rounded-xl border border-orange-500/40 object-cover shadow-lg shadow-orange-600/20"
+            />
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-bold tracking-tight text-white">FireSpread</h1>

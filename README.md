@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.jpg" alt="FireSpread Logo" width="128" />
+</p>
+
 # FireSpread — Decentralized Wildfire Spread Forecasting Subnet on Bittensor
 
 > **One-sentence pitch:** A Bittensor subnet where competing AI models forecast 6–12 hour wildfire spread probabilities and are scored automatically against real NASA FIRMS VIIRS satellite overpasses.
