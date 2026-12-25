@@ -52,13 +52,16 @@ function modelPlainCaption(
   if (mf.weight === 0) {
     return `${mf.miner_name} (0% weight — auto-eliminated): assumes fire won't move, so spread zones vanish.`;
   }
-  if (mf.miner_name.toLowerCase().includes("rothermel") || mf.miner_name.toLowerCase().includes("wind")) {
+  if (mf.miner_name.toLowerCase().includes("ember")) {
+    return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): ML model trained on prior Australian NASA passes.`;
+  }
+  if (mf.miner_name.toLowerCase().includes("rothermel")) {
     return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): physics model pushing spread along wind & uphill slopes.`;
   }
   if (mf.miner_name.toLowerCase().includes("isotropic")) {
     return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): spreads evenly in all directions, ignoring wind.`;
   }
-  return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): ML model trained on prior Australian NASA passes.`;
+  return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): competing fire spread model.`;
 }
 
 function shortModelChipName(name: string, weight: number): string {

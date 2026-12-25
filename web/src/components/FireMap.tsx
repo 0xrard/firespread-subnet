@@ -206,6 +206,7 @@ export default function FireMap({
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const styleReadyRef = useRef(false);
   const [inspectedCell, setInspectedCell] = useState<InspectedCell | null>(null);
+  const [showAttribution, setShowAttribution] = useState(false);
 
   const activeItem = mapMode === "live" ? selectedLive : selectedAudit;
 
@@ -357,7 +358,6 @@ export default function FireMap({
     });
 
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
-    map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-left");
 
     map.on("load", () => {
       styleReadyRef.current = true;
@@ -561,6 +561,7 @@ export default function FireMap({
       // Tap anywhere on the fire zone to inspect exact coordinates & risk
       const interactiveLayers = ["t0-fill", "t1-truth-fill", "prob-fill"];
       map.on("click", (e) => {
+        setShowAttribution(false);
         const feats = map.queryRenderedFeatures(e.point, { layers: interactiveLayers });
         if (!feats.length) {
           setInspectedCell(null);
@@ -713,7 +714,11 @@ export default function FireMap({
         }
       });
 
-      const marker = new maplibregl.Marker({ element: el, anchor: "bottom" })
+      const marker = new maplibregl.Marker({
+        element: el,
+        anchor: "bottom",
+        offset: isSelected ? [0, -26] : [0, -6],
+      })
         .setLngLat([item.center_lon, item.center_lat])
         .addTo(map);
       markersRef.current.push(marker);
@@ -740,9 +745,6 @@ export default function FireMap({
       duration: 850,
     });
   };
-
-  const mapLinkLat = (activeItem as LiveForecast | null)?.hotspot_lat ?? activeItem?.center_lat ?? -28;
-  const mapLinkLon = (activeItem as LiveForecast | null)?.hotspot_lon ?? activeItem?.center_lon ?? 133;
 
   return (
     <div className="relative h-full w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0b0e14]">
@@ -792,39 +794,55 @@ export default function FireMap({
         </div>
       </div>
 
-      {/* Compact Single-Line Plain-English Legend at Bottom-Center/Left */}
+      {/* Bottom Bar: Left Info Button | Centered Legend (or Source Info when toggled) | Right Zoom Controls */}
       {!inspectedCell && (
-        <div className="pointer-events-none absolute bottom-3 left-3 right-14 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-x-3 gap-y-1 rounded-full border border-white/10 bg-zinc-950/80 px-3 py-1.5 text-[11px] text-zinc-200 backdrop-blur-md">
-            <span className="flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full border border-yellow-300 bg-red-500/80" />
-              Burning now
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full border border-dashed border-amber-400 bg-orange-600/45" />
-              Next 12h risk
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="h-0.5 w-3 bg-sky-400" />
-              Wind
-            </span>
-            {mapMode === "audit" && (
-              <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-full border border-emerald-400 bg-emerald-500/50" />
-                Actual 12h later
-              </span>
+        <div className="pointer-events-none absolute bottom-3 left-3 right-12 z-10 flex items-center gap-2">
+          {/* Custom Info / Source Toggle Button */}
+          <button
+            type="button"
+            onClick={() => setShowAttribution((v) => !v)}
+            aria-label={showAttribution ? "Hide map sources" : "Show map sources"}
+            title={showAttribution ? "Back to legend" : "Map & data sources"}
+            className={`pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-serif font-bold backdrop-blur-md transition cursor-pointer ${
+              showAttribution
+                ? "border-white/70 bg-white text-zinc-950"
+                : "border-white/20 bg-zinc-950/85 text-zinc-200 hover:border-white/40 hover:text-white"
+            }`}
+          >
+            i
+          </button>
+
+          {/* Centered Legend OR Data Source Attribution (never overlaps!) */}
+          <div className="flex min-w-0 flex-1 justify-center">
+            {showAttribution ? (
+              <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-zinc-950/90 px-3 py-1 text-[10px] text-zinc-200 shadow-lg backdrop-blur-md sm:text-[11px]">
+                <span className="truncate">
+                  Satellite © Esri · Fire © NASA FIRMS · Weather © Open-Meteo
+                </span>
+              </div>
+            ) : (
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 rounded-full border border-white/15 bg-zinc-950/85 px-2.5 py-1 text-[10px] text-zinc-200 shadow-lg backdrop-blur-md sm:gap-x-3 sm:px-3 sm:py-1.5 sm:text-[11px]">
+                <span className="flex items-center gap-1 whitespace-nowrap">
+                  <span className="h-2 w-2 rounded-full border border-yellow-300 bg-red-500/85 sm:h-2.5 sm:w-2.5" />
+                  Burning now
+                </span>
+                <span className="flex items-center gap-1 whitespace-nowrap">
+                  <span className="h-2 w-2 rounded-full border border-dashed border-amber-400 bg-orange-600/45 sm:h-2.5 sm:w-2.5" />
+                  Next 12h risk
+                </span>
+                <span className="flex items-center gap-1 whitespace-nowrap">
+                  <span className="h-0.5 w-2.5 bg-sky-400 sm:w-3" />
+                  Wind
+                </span>
+                {mapMode === "audit" && (
+                  <span className="flex items-center gap-1 whitespace-nowrap">
+                    <span className="h-2 w-2 rounded-full border border-emerald-400 bg-emerald-500/50 sm:h-2.5 sm:w-2.5" />
+                    Actual 12h
+                  </span>
+                )}
+              </div>
             )}
           </div>
-          {activeItem && (
-            <a
-              href={googleMapsSatelliteUrl(mapLinkLat, mapLinkLon)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="pointer-events-auto hidden rounded-full border border-white/10 bg-zinc-950/80 px-2.5 py-1.5 text-[11px] font-medium text-sky-300 backdrop-blur-md hover:text-sky-200 sm:inline-block"
-            >
-              Google Maps ↗
-            </a>
-          )}
         </div>
       )}
 
