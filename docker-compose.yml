@@ -1,0 +1,19 @@
+services:
+  firespread-validator:
+    build: .
+    container_name: firespread-validator
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ~/.bittensor/wallets:/root/.bittensor/wallets:ro
+      - ./data:/app/data
+      - ./testnet_deployment.json:/app/testnet_deployment.json:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          python scripts/run_live_cycle.py --submit
+          echo "[FireSpread] Sleeping 3600s until next satellite check..."
+          sleep 3600
+        done

@@ -1,0 +1,28 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+
+# Bittensor wallets & secrets — NEVER commit private keys
+.bittensor/
+wallets/
+*.env
+.env
+.env.local
+.env.*
+!.env.example
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+
+# Local data & caches
+data/cache/
+*.log
+*.sqlite
+*.db
+.DS_Store

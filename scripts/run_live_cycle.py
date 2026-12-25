@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Run a full live FireSpread validator cycle on real Australia NASA FIRMS + Open-Meteo data.
+
+Outputs:
+- `data/firespread_snapshot.json`
+- `web/public/data/firespread_snapshot.json` (served directly by Next.js frontend / fallback)
+- Optional Supabase sync (if SUPABASE_URL & SUPABASE_SERVICE_KEY are configured)
+- Optional Bittensor Testnet CommitWeights/SetWeights (if --submit and testnet_deployment.json exists)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from firespread.chain import BittensorChainClient
+from firespread.storage import FireSpreadStorage
+from firespread.validator import FireSpreadValidator, build_default_miners
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run FireSpread live Australia cycle")
+    parser.add_argument("--submit", action="store_true", help="Submit normalized weights to Bittensor Testnet")
+    parser.add_argument("--max-clusters", type=int, default=12)
+    parser.add_argument("--max-rounds", type=int, default=18)
+    args = parser.parse_args()
+
+    deploy_file = ROOT / "testnet_deployment.json"
+    deploy_info = json.loads(deploy_file.read_text()) if deploy_file.exists() else {}
+    netuid = deploy_info.get("netuid")
+
+    chain_client = BittensorChainClient(network="test", netuid=netuid)
+    miners = build_default_miners(deploy_info)
+    validator = FireSpreadValidator(miners=miners, chain_client=chain_client)
+
+    print(f"[FireSpread] Running live Australia cycle (netuid={netuid}, submit={args.submit})...", flush=True)
+    payload = validator.run_live_cycle(
+        max_clusters=args.max_clusters,
+        max_verified_rounds=args.max_rounds,
+        submit_on_chain=args.submit,
+    )
+
+    storage = FireSpreadStorage(
+        snapshot_paths=[
+            ROOT / "data" / "firespread_snapshot.json",
+            ROOT / "web" / "public" / "data" / "firespread_snapshot.json",
+        ]
+    )
+    written = storage.write_snapshot(payload)
+    supa_res = storage.sync_supabase(payload)
+
+    st = payload["subnet_status"]
+    print("\n=== FIRESPREAD LIVE CYCLE SUMMARY ===")
+    print(f"  Testnet NetUID:         {st['netuid']} (block {st['current_block']})")
+    print(f"  Australia 7d VIIRS:     {st['total_detections_7d']:,} detections ({st['detections_24h']:,} in last 24h)")
+    print(f"  Spreading Clusters:     {st['active_clusters_count']}")
+    print(f"  Verified Rounds:        {st['verified_rounds_count']} (voided cloud rounds: {st['voided_cloud_rounds']})")
+    print(f"  Live 12h Forecasts:     {len(payload['live_forecasts'])}")
+    print("\n=== MINER LEADERBOARD (REAL NASA SATELLITE GROUND TRUTH) ===")
+    for m in payload["miner_leaderboard"]:
+        print(
+            f"  UID {m['uid']} | {m['miner_name']:22s} | Brier={m['avg_brier']:.4f} | "
+            f"Skill={m['avg_skill_vs_static']:+.1%} | Weight={m['normalized_weight']:.4f}"
+        )
+    print(f"\n  Snapshots written: {written}")
+    print(f"  Supabase sync:     {supa_res}")
+
+
+if __name__ == "__main__":
+    main()

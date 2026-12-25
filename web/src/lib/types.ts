@@ -1,0 +1,127 @@
+export interface WeatherInfo {
+  temp_c: number;
+  rh_pct: number;
+  wind_speed_kmh: number;
+  wind_to_deg: number;
+  ux: number;
+  uy: number;
+  cloud_cover_pct: number;
+  precip_mm: number;
+}
+
+export interface MinerForecastItem {
+  uid: number;
+  miner_name: string;
+  model_family: string;
+  weight: number;
+  commitment_hash: string;
+  prob_grid: number[][];
+}
+
+export interface LiveForecast {
+  round_id: string;
+  cluster_id: string;
+  region: string;
+  center_lat: number;
+  center_lon: number;
+  t0_utc: string;
+  next_pass_eta_utc: string;
+  horizon_hours: number;
+  active_pixel_count: number;
+  total_7d_detections: number;
+  spread_km_7d: number;
+  max_frp: number;
+  risk_level: "EXTREME" | "HIGH" | "MODERATE";
+  advisory_text: string;
+  miner_agreement_pct: number;
+  weather: WeatherInfo;
+  fire_grid_t0: number[][];
+  consensus_prob_grid: number[][];
+  miner_forecasts: MinerForecastItem[];
+}
+
+export interface MinerScore {
+  uid: number;
+  hotkey: string;
+  miner_name: string;
+  model_family: string;
+  brier_score: number;
+  log_loss: number;
+  proper_loss: number;
+  skill_vs_static: number;
+  timeliness_mult: number;
+  anti_copy_mult: number;
+  sybil_flag: boolean;
+  copycat_flag: boolean;
+  final_round_score: number;
+  ema_score: number;
+  normalized_weight: number;
+  latency_ms: number;
+  commitment_hash: string;
+}
+
+export interface VerifiedRound {
+  round_id: string;
+  cluster_id: string;
+  region: string;
+  center_lat: number;
+  center_lon: number;
+  t0_utc: string;
+  t1_utc: string;
+  horizon_hours: number;
+  voided: boolean;
+  void_reason: string | null;
+  cloud_cover_pct: number;
+  roi_cell_count: number;
+  t0_fire_cells: number;
+  t1_fire_cells: number;
+  newly_ignited_cells: number;
+  static_baseline_brier: number;
+  static_baseline_logloss: number;
+  consensus_brier: number;
+  consensus_skill_vs_static: number;
+  fire_grid_t0: number[][];
+  consensus_prob_grid: number[][];
+  ground_truth_grid_t1: number[][];
+  weather: WeatherInfo;
+  miner_scores: MinerScore[];
+  commit_block: number | null;
+  settle_block: number | null;
+  set_weights_tx: string | null;
+}
+
+export interface MinerLeaderboardRow {
+  uid: number;
+  hotkey: string;
+  miner_name: string;
+  model_family: string;
+  avg_brier: number;
+  avg_skill_vs_static: number;
+  ema_score: number;
+  normalized_weight: number;
+  rounds_scored: number;
+}
+
+export interface SubnetStatus {
+  name: string;
+  phase_1_region: string;
+  network: string;
+  netuid: number | null;
+  current_block: number | null;
+  last_weights_tx: string | null;
+  last_weights_mode: string;
+  total_detections_7d: number;
+  detections_24h: number;
+  latest_satellite_utc: string;
+  active_clusters_count: number;
+  verified_rounds_count: number;
+  voided_cloud_rounds: number;
+}
+
+export interface FireSpreadSnapshot {
+  generated_at_utc: string;
+  subnet_status: SubnetStatus;
+  miner_leaderboard: MinerLeaderboardRow[];
+  live_forecasts: LiveForecast[];
+  verified_rounds: VerifiedRound[];
+}

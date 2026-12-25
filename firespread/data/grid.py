@@ -1,0 +1,152 @@
+"""Local 21x21 1km grid projection, ROI masks, and spatiotemporal feature engineering."""
+
+from __future__ import annotations
+
+import math
+from typing import Iterable
+
+import numpy as np
+
+from firespread.config import CELL_SIZE_KM, GRID_RADIUS_KM, GRID_SIZE, SCORING_ROI_KM
+from firespread.data.firms import FireDetection, km_offsets
+from firespread.protocol import FireChallenge
+
+
+FEATURE_NAMES = (
+    "is_burning_t0",
+    "min_dist_km",
+    "inv_dist",
+    "nbr_1_5km",
+    "nbr_3km",
+    "downwind_score",
+    "crosswind_score",
+    "upslope_score",
+    "wind_speed_kmh",
+    "dryness_index",
+    "log_local_frp",
+    "horizon_hours",
+)
+
+
+def detections_to_grids(
+    detections: Iterable[FireDetection],
+    center_lat: float,
+    center_lon: float,
+    grid_size: int = GRID_SIZE,
+    cell_size_km: float = CELL_SIZE_KM,
+) -> tuple[list[list[float]], list[list[float]]]:
+    """Rasterize VIIRS detections onto a local (grid_size x grid_size) fire mask and max-FRP grid."""
+    radius = grid_size // 2
+    fire_grid = [[0.0] * grid_size for _ in range(grid_size)]
+    frp_grid = [[0.0] * grid_size for _ in range(grid_size)]
+
+    for d in detections:
+        dx, dy = km_offsets(d.lat, d.lon, center_lat, center_lon)
+        gx = int(round(dx / cell_size_km)) + radius
+        gy = int(round(dy / cell_size_km)) + radius
+        if 0 <= gx < grid_size and 0 <= gy < grid_size:
+            fire_grid[gy][gx] = 1.0
+            if d.frp > frp_grid[gy][gx]:
+                frp_grid[gy][gx] = round(d.frp, 2)
+    return fire_grid, frp_grid
+
+
+def compute_roi_mask(
+    fire_grid_t0: list[list[float]],
+    roi_km: float = SCORING_ROI_KM,
+    cell_size_km: float = CELL_SIZE_KM,
+) -> np.ndarray:
+    """Boolean mask of cells within `roi_km` of any T0 burning cell."""
+    n = len(fire_grid_t0)
+    fire_cells = [(x, y) for y in range(n) for x in range(n) if fire_grid_t0[y][x] > 0.0]
+    mask = np.zeros((n, n), dtype=bool)
+    if not fire_cells:
+        return mask
+
+    r_cells = roi_km / cell_size_km
+    for y in range(n):
+        for x in range(n):
+            for fx, fy in fire_cells:
+                if math.hypot(x - fx, y - fy) <= r_cells:
+                    mask[y, x] = True
+                    break
+    return mask
+
+
+def extract_cell_features(challenge: FireChallenge) -> np.ndarray:
+    """Build a (grid_size * grid_size, 12) feature matrix for a FireChallenge."""
+    n = challenge.grid_size
+    g0 = challenge.fire_grid_t0
+    frp0 = challenge.frp_grid_t0
+    elev = challenge.elevation_grid
+    wx = challenge.weather
+
+    fire_cells = [
+        (x, y, frp0[y][x], elev[y][x])
+        for y in range(n)
+        for x in range(n)
+        if g0[y][x] > 0.0
+    ]
+
+    w_norm = max(wx.wind_speed_kmh, 0.1)
+    wx_dir_x = wx.ux / w_norm
+    wx_dir_y = wx.uy / w_norm
+    dryness = max(0.0, (wx.temp_c - 12.0) / 30.0) * max(0.1, (100.0 - wx.rh_pct) / 85.0)
+    if wx.precip_mm > 0.5:
+        dryness *= max(0.15, 1.0 - 0.15 * wx.precip_mm)
+
+    X = np.zeros((n * n, len(FEATURE_NAMES)), dtype=np.float64)
+
+    for y in range(n):
+        for x in range(n):
+            idx = y * n + x
+            min_d = 15.0
+            nbr_1 = 0.0
+            nbr_3 = 0.0
+            best_downwind = -1.0
+            best_crosswind = 0.0
+            best_upslope = 0.0
+            local_frp = 0.0
+            cell_elev = elev[y][x]
+
+            for fx, fy, fval, felev in fire_cells:
+                dx = (x - fx) * challenge.cell_size_km
+                dy = (y - fy) * challenge.cell_size_km
+                d = math.hypot(dx, dy)
+                if d < min_d:
+                    min_d = d
+                if d <= 1.5:
+                    nbr_1 += 1.0
+                    if fval > local_frp:
+                        local_frp = fval
+                if d <= 3.0:
+                    nbr_3 += 1.0
+                if 0.1 < d <= 6.5:
+                    cos_w = (dx * wx_dir_x + dy * wx_dir_y) / d
+                    sin_w = abs(dx * (-wx_dir_y) + dy * wx_dir_x) / d
+                    dw = cos_w / (1.0 + 0.45 * d)
+                    if dw > best_downwind:
+                        best_downwind = dw
+                        best_crosswind = sin_w / (1.0 + 0.45 * d)
+                    # Fire accelerates uphill (positive elevation gain from fire cell to target cell)
+                    slope_grad = (cell_elev - felev) / (d * 1000.0)
+                    us = max(-0.25, min(0.45, slope_grad)) / (1.0 + 0.4 * d)
+                    if us > best_upslope:
+                        best_upslope = us
+
+            X[idx] = [
+                g0[y][x],
+                min_d,
+                1.0 / (1.0 + min_d),
+                min(nbr_1, 8.0),
+                min(nbr_3, 20.0),
+                max(best_downwind, -1.0),
+                best_crosswind,
+                best_upslope,
+                wx.wind_speed_kmh / 30.0,
+                dryness,
+                math.log1p(local_frp) / 5.0,
+                challenge.horizon_hours / 12.0,
+            ]
+
+    return X

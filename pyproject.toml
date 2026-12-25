@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "firespread-subnet"
+version = "0.1.0"
+description = "Decentralized 6-12h wildfire spread probability forecasting subnet on Bittensor (Phase-1: Australia)"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "bittensor>=11.3.0",
+    "numpy>=2.0.0",
+    "scikit-learn>=1.5.0",
+    "httpx>=0.27.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
