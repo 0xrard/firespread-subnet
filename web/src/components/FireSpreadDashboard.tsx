@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ChevronDown,
@@ -13,15 +13,22 @@ import {
   ShieldCheck,
   Thermometer,
   Wind,
+  X,
 } from "lucide-react";
 import FireMap, { googleMapsSatelliteUrl } from "./FireMap";
 import { degToCompass, loadFireSpreadData } from "@/lib/data";
 import type { FireSpreadSnapshot, LiveForecast, VerifiedRound } from "@/lib/types";
 
-function riskHeadline(level: LiveForecast["risk_level"]): { title: string; dot: string; badge: string } {
+function riskHeadline(level: LiveForecast["risk_level"]): {
+  title: string;
+  subtitle: string;
+  dot: string;
+  badge: string;
+} {
   if (level === "EXTREME") {
     return {
       title: "Severe fire",
+      subtitle: "High spread risk · strong wind or intense heat",
       dot: "bg-red-500",
       badge: "bg-red-500/15 text-red-300",
     };
@@ -29,12 +36,14 @@ function riskHeadline(level: LiveForecast["risk_level"]): { title: string; dot: 
   if (level === "HIGH") {
     return {
       title: "Active fire",
+      subtitle: "Moderate-high spread risk · moving with wind",
       dot: "bg-orange-400",
       badge: "bg-orange-500/15 text-orange-300",
     };
   }
   return {
     title: "Localized fire",
+    subtitle: "Slow localized drift · lower immediate risk",
     dot: "bg-amber-300",
     badge: "bg-amber-400/15 text-amber-200",
   };
@@ -94,6 +103,49 @@ export default function FireSpreadDashboard() {
   const [selectedMinerUid, setSelectedMinerUid] = useState<number | "consensus">("consensus");
   const [auditReveal, setAuditReveal] = useState<number>(85);
   const [show24hWeather, setShow24hWeather] = useState(false);
+  const [fireSheetOpen, setFireSheetOpen] = useState(false);
+  const [sheetDragY, setSheetDragY] = useState(0);
+  const dragStartYRef = useRef<number | null>(null);
+
+  const handleOpenLiveFire = useCallback((lf: LiveForecast) => {
+    setSelectedLive(lf);
+    setShow24hWeather(false);
+    setSheetDragY(0);
+    setFireSheetOpen(true);
+  }, []);
+
+  const handleOpenAuditFire = useCallback((vr: VerifiedRound) => {
+    setSelectedAudit(vr);
+    setSheetDragY(0);
+    setFireSheetOpen(true);
+  }, []);
+
+  const handleCloseSheet = useCallback(() => {
+    setFireSheetOpen(false);
+    setSheetDragY(0);
+    setShow24hWeather(false);
+  }, []);
+
+  const handleSheetTouchStart = (e: React.TouchEvent) => {
+    dragStartYRef.current = e.touches[0].clientY;
+  };
+
+  const handleSheetTouchMove = (e: React.TouchEvent) => {
+    if (dragStartYRef.current === null) return;
+    const dy = e.touches[0].clientY - dragStartYRef.current;
+    if (dy > 0) {
+      setSheetDragY(dy);
+    }
+  };
+
+  const handleSheetTouchEnd = () => {
+    if (sheetDragY > 65) {
+      handleCloseSheet();
+    } else {
+      setSheetDragY(0);
+    }
+    dragStartYRef.current = null;
+  };
 
   const fetchLatest = useCallback(async (isInitial = false) => {
     if (!isInitial) setRefreshing(true);
@@ -268,8 +320,8 @@ export default function FireSpreadDashboard() {
                 selectedAudit={selectedAudit}
                 activeProbGrid={activeProbGrid}
                 auditReveal={auditReveal}
-                onSelectLive={setSelectedLive}
-                onSelectAudit={setSelectedAudit}
+                onSelectLive={handleOpenLiveFire}
+                onSelectAudit={handleOpenAuditFire}
               />
             </div>
 
@@ -280,7 +332,10 @@ export default function FireSpreadDashboard() {
                 <div className="inline-flex rounded-full bg-zinc-900 p-0.5 text-xs">
                   <button
                     type="button"
-                    onClick={() => setMapMode("live")}
+                    onClick={() => {
+                      setMapMode("live");
+                      handleCloseSheet();
+                    }}
                     className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
                       mapMode === "live"
                         ? "bg-orange-500 text-white"
@@ -291,7 +346,10 @@ export default function FireSpreadDashboard() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setMapMode("audit")}
+                    onClick={() => {
+                      setMapMode("audit");
+                      handleCloseSheet();
+                    }}
                     className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
                       mapMode === "audit"
                         ? "bg-emerald-500 text-zinc-950"
@@ -380,141 +438,8 @@ export default function FireSpreadDashboard() {
             </div>
           </section>
 
-          {/* Right 4 cols: Google-Maps-Inspired Clean Fire Info Sheet + Active Fire List */}
+          {/* Right 4 cols: Clean Active Fire List (Detail sheet opens on tap like Google Maps!) */}
           <aside className="flex flex-col gap-3 lg:col-span-4">
-            {/* Selected Fire Sheet (Live Mode) */}
-            {mapMode === "live" && selectedLive && liveRisk && (
-              <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2.5">
-                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-red-500/15">
-                      <Flame className="h-4 w-4 text-red-400" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-base font-bold text-white">{liveRisk.title}</span>
-                        <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${liveRisk.badge}`}>
-                          {selectedLive.risk_level}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 text-sm font-medium text-zinc-200">
-                        {selectedLive.location_name || selectedLive.region}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-zinc-500">
-                        From NASA satellites · {formatUpdatedAgo(selectedLive.t0_utc)}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Clean 3-Stat Plain Strip */}
-                <div className="mt-4 grid grid-cols-3 divide-x divide-white/8 border-y border-white/8 py-3 text-center">
-                  <div>
-                    <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-                      <Wind className="h-3 w-3 text-sky-400" /> Wind
-                    </div>
-                    <div className="mt-0.5 text-sm font-semibold text-white">
-                      {degToCompass(selectedLive.weather.wind_to_deg)} {selectedLive.weather.wind_speed_kmh.toFixed(0)} km/h
-                    </div>
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-                      <Thermometer className="h-3 w-3 text-orange-400" /> Temp
-                    </div>
-                    <div className="mt-0.5 text-sm font-semibold text-white">
-                      {selectedLive.weather.temp_c.toFixed(0)}°C
-                    </div>
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-                      <Droplets className="h-3 w-3 text-sky-300" /> Rain 24h
-                    </div>
-                    <div className="mt-0.5 text-sm font-semibold text-white">
-                      {selectedLive.weather_outlook
-                        ? `${selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm`
-                        : `${selectedLive.weather.precip_mm.toFixed(1)} mm`}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Plain 1-Line Weather & Rain Summary + Collapsible 24h Details */}
-                {selectedLive.weather_outlook && (
-                  <div className="mt-3">
-                    <button
-                      type="button"
-                      onClick={() => setShow24hWeather((v) => !v)}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl bg-zinc-900/80 px-3 py-2.5 text-left text-xs transition hover:bg-zinc-900 cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2 text-zinc-200">
-                        <CloudRain className="h-4 w-4 shrink-0 text-sky-400" />
-                        <span>
-                          {selectedLive.weather_outlook.rain_total_24h_mm >= 1.0
-                            ? `Rain expected (${selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm)`
-                            : "Dry next 24h (0 mm rain)"}
-                          {selectedLive.weather_outlook.wind_shift_alert.detected &&
-                            ` · Wind shifts to ${selectedLive.weather_outlook.wind_shift_alert.to_compass} in ~${selectedLive.weather_outlook.wind_shift_alert.at_hour}h`}
-                        </span>
-                      </div>
-                      {show24hWeather ? (
-                        <ChevronUp className="h-4 w-4 shrink-0 text-zinc-400" />
-                      ) : (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
-                      )}
-                    </button>
-
-                    {show24hWeather && selectedLive.weather_outlook.steps.length > 0 && (
-                      <div className="mt-2.5 space-y-2">
-                        <p className="text-[11px] leading-relaxed text-zinc-400">
-                          {selectedLive.weather_outlook.rain_relief_text}{" "}
-                          {selectedLive.weather_outlook.wind_shift_alert.summary}.
-                        </p>
-                        <div className="grid grid-cols-4 gap-1.5">
-                          {selectedLive.weather_outlook.steps.map((step) => {
-                            const hasRain = step.precip_3h_mm >= 0.2;
-                            return (
-                              <div
-                                key={step.offset_h}
-                                className={`rounded-lg px-1.5 py-2 text-center ${
-                                  hasRain ? "bg-sky-950/60 ring-1 ring-sky-500/30" : "bg-zinc-900/70"
-                                }`}
-                              >
-                                <div className="text-[10px] text-zinc-400">
-                                  {step.offset_h === 0 ? "Now" : `+${step.offset_h}h`}
-                                </div>
-                                <div className="mt-0.5 text-xs font-semibold text-white">
-                                  {step.temp_c.toFixed(0)}°
-                                </div>
-                                <div className={`text-[10px] ${hasRain ? "font-semibold text-sky-300" : "text-zinc-500"}`}>
-                                  {hasRain ? `${step.precip_3h_mm.toFixed(1)}mm` : "Dry"}
-                                </div>
-                                <div className="text-[10px] text-zinc-400">
-                                  {degToCompass(step.wind_to_deg)} {step.wind_speed_kmh.toFixed(0)}
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Open in Google Maps Satellite Button */}
-                <a
-                  href={googleMapsSatelliteUrl(
-                    selectedLive.hotspot_lat ?? selectedLive.center_lat,
-                    selectedLive.hotspot_lon ?? selectedLive.center_lon
-                  )}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mt-3 flex w-full items-center justify-center rounded-xl border border-white/10 bg-zinc-900/70 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
-                >
-                  Open exact location in Google Maps ↗
-                </a>
-              </div>
-            )}
-
-            {/* Clean Scannable Fire List */}
             <div className="flex-1 rounded-2xl border border-white/10 bg-[#11141c] p-4">
               <div className="mb-2.5 flex items-center justify-between">
                 <h2 className="text-xs font-semibold text-zinc-300">
@@ -522,10 +447,10 @@ export default function FireSpreadDashboard() {
                     ? `Active Fires in Australia (${snapshot.live_forecasts.length})`
                     : `Past Fires Verified by NASA (${nonVoidRounds.length})`}
                 </h2>
-                <span className="text-[11px] text-zinc-500">Tap to fly</span>
+                <span className="text-[11px] text-zinc-500">Tap for details</span>
               </div>
 
-              <div className="flex max-h-[340px] flex-col divide-y divide-white/6 overflow-y-auto">
+              <div className="flex max-h-[540px] flex-col divide-y divide-white/6 overflow-y-auto">
                 {mapMode === "live"
                   ? snapshot.live_forecasts.map((lf) => {
                       const active = selectedLive?.cluster_id === lf.cluster_id;
@@ -534,12 +459,12 @@ export default function FireSpreadDashboard() {
                         <button
                           key={lf.cluster_id}
                           type="button"
-                          onClick={() => setSelectedLive(lf)}
+                          onClick={() => handleOpenLiveFire(lf)}
                           className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
                             active ? "bg-white/8" : "hover:bg-white/4"
                           }`}
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex min-w-0 items-center gap-2.5">
                             <span className={`h-2 w-2 shrink-0 rounded-full ${rh.dot}`} />
                             <div className="min-w-0">
                               <div className="truncate text-xs font-medium text-white">
@@ -552,7 +477,7 @@ export default function FireSpreadDashboard() {
                             </div>
                           </div>
                           {active && (
-                            <span className="shrink-0 text-[10px] font-medium text-orange-300">Viewing</span>
+                            <span className="shrink-0 text-[10px] font-medium text-orange-300">On map</span>
                           )}
                         </button>
                       );
@@ -563,7 +488,7 @@ export default function FireSpreadDashboard() {
                         <button
                           key={vr.round_id}
                           type="button"
-                          onClick={() => setSelectedAudit(vr)}
+                          onClick={() => handleOpenAuditFire(vr)}
                           className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
                             active ? "bg-emerald-500/12" : "hover:bg-white/4"
                           }`}
@@ -585,6 +510,256 @@ export default function FireSpreadDashboard() {
               </div>
             </div>
           </aside>
+
+          {/* Google-Maps-Style Slide-Up / Swipe-Down Fire Detail Bottom Sheet (only opens on location tap!) */}
+          {fireSheetOpen && ((mapMode === "live" && selectedLive && liveRisk) || (mapMode === "audit" && selectedAudit)) && (
+            <div
+              className="fixed inset-x-0 bottom-0 z-40 mx-auto w-full max-w-xl px-2 sm:px-4"
+              style={{
+                transform: `translateY(${sheetDragY}px)`,
+                transition: sheetDragY === 0 ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
+              }}
+            >
+              <div className="max-h-[72vh] overflow-y-auto rounded-t-3xl border-x border-t border-white/15 bg-[#121620]/96 px-4 pb-5 pt-2 shadow-[0_-16px_50px_rgba(0,0,0,0.7)] backdrop-blur-xl">
+                {/* Swipe-down Handle Bar (drag down or tap to drop down) */}
+                <div
+                  onTouchStart={handleSheetTouchStart}
+                  onTouchMove={handleSheetTouchMove}
+                  onTouchEnd={handleSheetTouchEnd}
+                  onClick={handleCloseSheet}
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Slide down to close fire details"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") handleCloseSheet();
+                  }}
+                  className="flex w-full cursor-grab items-center justify-center py-2 active:cursor-grabbing"
+                >
+                  <div className="h-1.5 w-11 rounded-full bg-zinc-600/90" />
+                </div>
+
+                {mapMode === "live" && selectedLive && liveRisk ? (
+                  <div>
+                    {/* Header matching Google Maps Wildfire Sheet */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-600 text-white shadow-sm">
+                          <Flame className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="text-lg font-bold tracking-tight text-white">
+                              {liveRisk.title}
+                            </h3>
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${liveRisk.badge}`}>
+                              {selectedLive.risk_level}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-400">{liveRisk.subtitle}</p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleCloseSheet}
+                        aria-label="Close fire details"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/8 text-zinc-300 transition hover:bg-white/15 hover:text-white cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    {/* Google-Maps-style compact status strip */}
+                    <div className="mt-3 flex items-center justify-between rounded-xl bg-white/5 px-3 py-2 text-[11px] text-zinc-300">
+                      <div className="flex items-center gap-3">
+                        <span className="flex items-center gap-1.5">
+                          <span className="h-2.5 w-2.5 rounded-full border border-yellow-300 bg-red-500/85" />
+                          Active now
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="h-2.5 w-2.5 rounded-full border border-dashed border-amber-400 bg-orange-600/50" />
+                          Next 12h spread
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-zinc-400">
+                        {formatUpdatedAgo(selectedLive.t0_utc)}
+                      </span>
+                    </div>
+
+                    {/* Location & Satellite Source */}
+                    <div className="mt-3">
+                      <div className="text-sm font-semibold text-white">
+                        {selectedLive.location_name || selectedLive.region}
+                      </div>
+                      <div className="text-xs text-zinc-400">
+                        From NASA VIIRS satellites · {selectedLive.active_pixel_count} hotspots detected
+                      </div>
+                    </div>
+
+                    {/* Clean 3-Stat Plain Strip */}
+                    <div className="mt-3.5 grid grid-cols-3 divide-x divide-white/8 border-y border-white/8 py-2.5 text-center">
+                      <div>
+                        <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
+                          <Wind className="h-3 w-3 text-sky-400" /> Wind
+                        </div>
+                        <div className="mt-0.5 text-sm font-semibold text-white">
+                          {degToCompass(selectedLive.weather.wind_to_deg)}{" "}
+                          {selectedLive.weather.wind_speed_kmh.toFixed(0)} km/h
+                        </div>
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
+                          <Thermometer className="h-3 w-3 text-orange-400" /> Temp
+                        </div>
+                        <div className="mt-0.5 text-sm font-semibold text-white">
+                          {selectedLive.weather.temp_c.toFixed(0)}°C
+                        </div>
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
+                          <Droplets className="h-3 w-3 text-sky-300" /> Rain 24h
+                        </div>
+                        <div className="mt-0.5 text-sm font-semibold text-white">
+                          {selectedLive.weather_outlook
+                            ? `${selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm`
+                            : `${selectedLive.weather.precip_mm.toFixed(1)} mm`}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Collapsible 24h Weather Outlook */}
+                    {selectedLive.weather_outlook && (
+                      <div className="mt-3">
+                        <button
+                          type="button"
+                          onClick={() => setShow24hWeather((v) => !v)}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl bg-zinc-900/90 px-3 py-2 text-left text-xs transition hover:bg-zinc-800 cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2 text-zinc-200">
+                            <CloudRain className="h-4 w-4 shrink-0 text-sky-400" />
+                            <span>
+                              {selectedLive.weather_outlook.rain_total_24h_mm >= 1.0
+                                ? `Rain expected (${selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm)`
+                                : "Dry next 24h (0 mm rain)"}
+                              {selectedLive.weather_outlook.wind_shift_alert.detected &&
+                                ` · Wind shifts to ${selectedLive.weather_outlook.wind_shift_alert.to_compass} in ~${selectedLive.weather_outlook.wind_shift_alert.at_hour}h`}
+                            </span>
+                          </div>
+                          {show24hWeather ? (
+                            <ChevronUp className="h-4 w-4 shrink-0 text-zinc-400" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
+                          )}
+                        </button>
+
+                        {show24hWeather && selectedLive.weather_outlook.steps.length > 0 && (
+                          <div className="mt-2.5 space-y-2">
+                            <p className="text-[11px] leading-relaxed text-zinc-400">
+                              {selectedLive.weather_outlook.rain_relief_text}{" "}
+                              {selectedLive.weather_outlook.wind_shift_alert.summary}.
+                            </p>
+                            <div className="grid grid-cols-4 gap-1.5">
+                              {selectedLive.weather_outlook.steps.map((step) => {
+                                const hasRain = step.precip_3h_mm >= 0.2;
+                                return (
+                                  <div
+                                    key={step.offset_h}
+                                    className={`rounded-lg px-1.5 py-2 text-center ${
+                                      hasRain ? "bg-sky-950/60 ring-1 ring-sky-500/30" : "bg-zinc-900/70"
+                                    }`}
+                                  >
+                                    <div className="text-[10px] text-zinc-400">
+                                      {step.offset_h === 0 ? "Now" : `+${step.offset_h}h`}
+                                    </div>
+                                    <div className="mt-0.5 text-xs font-semibold text-white">
+                                      {step.temp_c.toFixed(0)}°
+                                    </div>
+                                    <div
+                                      className={`text-[10px] ${
+                                        hasRain ? "font-semibold text-sky-300" : "text-zinc-500"
+                                      }`}
+                                    >
+                                      {hasRain ? `${step.precip_3h_mm.toFixed(1)}mm` : "Dry"}
+                                    </div>
+                                    <div className="text-[10px] text-zinc-400">
+                                      {degToCompass(step.wind_to_deg)} {step.wind_speed_kmh.toFixed(0)}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Action Pill Button (Google Maps Style) */}
+                    <a
+                      href={googleMapsSatelliteUrl(
+                        selectedLive.hotspot_lat ?? selectedLive.center_lat,
+                        selectedLive.hotspot_lon ?? selectedLive.center_lon
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-3.5 flex w-full items-center justify-center rounded-full bg-sky-400/15 py-2.5 text-xs font-semibold text-sky-300 ring-1 ring-sky-400/30 transition hover:bg-sky-400/25"
+                    >
+                      Open exact location in Google Maps ↗
+                    </a>
+                  </div>
+                ) : selectedAudit ? (
+                  <div>
+                    {/* Verified NASA Proof Sheet */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
+                          <ShieldCheck className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="text-base font-bold text-white">Verified by NASA</h3>
+                            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                              +{Math.round(selectedAudit.consensus_skill_vs_static * 100)}% skill
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-400">
+                            Checked {selectedAudit.horizon_hours.toFixed(0)}h later against real satellite overpass
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCloseSheet}
+                        aria-label="Close proof details"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/8 text-zinc-300 transition hover:bg-white/15 hover:text-white cursor-pointer"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="mt-3">
+                      <div className="text-sm font-semibold text-white">
+                        {selectedAudit.location_name || selectedAudit.region}
+                      </div>
+                      <div className="mt-0.5 text-xs text-zinc-400">
+                        Wind {degToCompass(selectedAudit.weather.wind_to_deg)}{" "}
+                        {selectedAudit.weather.wind_speed_kmh.toFixed(0)} km/h ·{" "}
+                        {selectedAudit.weather.temp_c.toFixed(0)}°C
+                      </div>
+                    </div>
+
+                    <a
+                      href={googleMapsSatelliteUrl(selectedAudit.center_lat, selectedAudit.center_lon)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-3.5 flex w-full items-center justify-center rounded-full bg-emerald-400/15 py-2.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/30 transition hover:bg-emerald-400/25"
+                    >
+                      Inspect site in Google Maps ↗
+                    </a>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          )}
         </main>
       ) : (
         /* TAB 2: Bittensor Subnet Engine (Judge & Technical Deep Dive) */
