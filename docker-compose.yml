@@ -13,7 +13,18 @@ services:
     command:
       - |
         while true; do
-          python scripts/run_live_cycle.py --submit
+          python scripts/run_live_cycle.py --submit --discover-axons
           echo "[FireSpread] Sleeping 3600s until next satellite check..."
           sleep 3600
         done
+
+  firespread-miner-physics:
+    build: .
+    container_name: firespread-miner-physics
+    profiles: ["miners"]
+    restart: unless-stopped
+    ports:
+      - "8092:8092"
+    volumes:
+      - ~/.bittensor/wallets:/root/.bittensor/wallets:ro
+    command: ["python", "scripts/run_miner.py", "--model", "physics", "--port", "8092", "--ephemeral-key"]

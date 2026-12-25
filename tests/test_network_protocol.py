@@ -1,0 +1,185 @@
+"""End-to-end cryptographic & HTTP network protocol tests for FireSpread Bittensor miners."""
+
+from __future__ import annotations
+
+import socket
+import threading
+import time
+
+import httpx
+import pytest
+import uvicorn
+from bittensor.wallet import Keypair
+from fastapi.testclient import TestClient
+
+from firespread.miner_server import create_miner_app
+from firespread.miners import CalibratedSpatioMLMiner, LazyStaticMiner, WindSlopePhysicsMiner
+from firespread.network import FireSpreadNetworkClient, validate_prob_grid
+from firespread.scoring import settle_round
+from firespread.validator import FireSpreadValidator
+from tests.test_scoring import _make_synthetic_challenge_and_truth
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def test_signed_http_miner_roundtrip_and_settlement():
+    ch, g1 = _make_synthetic_challenge_and_truth(seed=101)
+    kp = Keypair.create_from_uri("//FireSpreadTest/Miner1")
+    miner = WindSlopePhysicsMiner(uid=2, hotkey=kp.ss58_address)
+    app = create_miner_app(miner=miner, signing_keypair=kp)
+
+    client = FireSpreadNetworkClient(verify_signatures=True)
+    with TestClient(app, base_url="http://miner.local") as http_client:
+        fc = client.query_single_miner(
+            endpoint="http://miner.local",
+            expected_uid=2,
+            expected_hotkey=kp.ss58_address,
+            challenge=ch,
+            client=http_client,
+        )
+
+    assert fc is not None
+    assert fc.uid == 2
+    assert fc.hotkey == kp.ss58_address
+    assert len(fc.commitment_hash) == 64
+    assert fc.latency_ms >= 0.0
+
+    # Settle directly against ground truth
+    settlement, updated = settle_round(ch, [fc], g1, "2026-12-25T18:00:00+00:00", {})
+    assert not settlement.voided
+    assert updated[2] > 0.0
+
+
+def test_tampered_grid_rejected():
+    ch, _ = _make_synthetic_challenge_and_truth(seed=102)
+    kp = Keypair.create_from_uri("//FireSpreadTest/MinerTamper")
+    miner = WindSlopePhysicsMiner(uid=2, hotkey=kp.ss58_address)
+    app = create_miner_app(miner=miner, signing_keypair=kp)
+
+    with TestClient(app, base_url="http://miner.local") as http_client:
+        resp = http_client.post("/v1/forecast", json=ch.to_dict())
+        assert resp.status_code == 200
+        tampered = resp.json()
+
+    # Mutate a single probability cell AFTER signing
+    tampered["prob_grid"][10][10] = 0.1234 if tampered["prob_grid"][10][10] != 0.1234 else 0.5678
+    verifier = FireSpreadNetworkClient(verify_signatures=True)
+    assert verifier._parse_and_verify(tampered, 2, kp.ss58_address, ch, latency_ms=12.0) is None
+
+
+def test_spoofed_hotkey_signature_rejected():
+    ch, _ = _make_synthetic_challenge_and_truth(seed=103)
+    kp_real = Keypair.create_from_uri("//FireSpreadTest/RealMiner")
+    kp_attacker = Keypair.create_from_uri("//FireSpreadTest/Attacker")
+    miner = WindSlopePhysicsMiner(uid=2, hotkey=kp_attacker.ss58_address)
+    app = create_miner_app(miner=miner, signing_keypair=kp_attacker)
+
+    client = FireSpreadNetworkClient(verify_signatures=True)
+    with TestClient(app, base_url="http://miner.local") as http_client:
+        # Validator expects kp_real, but attacker responds signed by kp_attacker
+        fc = client.query_single_miner(
+            endpoint="http://miner.local",
+            expected_uid=2,
+            expected_hotkey=kp_real.ss58_address,
+            challenge=ch,
+            client=http_client,
+        )
+    assert fc is None
+
+
+def test_invalid_probability_bounds_rejected():
+    valid = [[0.25] * 21 for _ in range(21)]
+    assert len(validate_prob_grid(valid, expected_size=21)) == 21
+
+    bad_oob = [[0.25] * 21 for _ in range(21)]
+    bad_oob[5][5] = 1.5
+    with pytest.raises(ValueError):
+        validate_prob_grid(bad_oob, expected_size=21)
+
+    bad_nan = [[0.25] * 21 for _ in range(21)]
+    bad_nan[3][3] = float("nan")
+    with pytest.raises(ValueError):
+        validate_prob_grid(bad_nan, expected_size=21)
+
+    with pytest.raises(ValueError):
+        validate_prob_grid([[0.5] * 10 for _ in range(10)], expected_size=21)
+
+
+def test_validator_request_authentication_enforced():
+    ch, _ = _make_synthetic_challenge_and_truth(seed=104)
+    kp_miner = Keypair.create_from_uri("//FireSpreadTest/ProtectedMiner")
+    kp_val = Keypair.create_from_uri("//FireSpreadTest/Validator")
+    kp_stranger = Keypair.create_from_uri("//FireSpreadTest/Stranger")
+
+    miner = WindSlopePhysicsMiner(uid=1, hotkey=kp_miner.ss58_address)
+    app = create_miner_app(
+        miner=miner,
+        signing_keypair=kp_miner,
+        require_validator_sig=True,
+        allowed_validators={kp_val.ss58_address},
+    )
+
+    with TestClient(app, base_url="http://miner.local") as hc:
+        # 1. Unsigned client rejected (401 -> None)
+        unsigned_client = FireSpreadNetworkClient(validator_keypair=None, verify_signatures=True)
+        assert unsigned_client.query_single_miner("http://miner.local", 1, kp_miner.ss58_address, ch, client=hc) is None
+
+        # 2. Unauthorized hotkey rejected (401 -> None)
+        stranger_client = FireSpreadNetworkClient(validator_keypair=kp_stranger, verify_signatures=True)
+        assert stranger_client.query_single_miner("http://miner.local", 1, kp_miner.ss58_address, ch, client=hc) is None
+
+        # 3. Authorized validator with valid sr25519 signature accepted
+        val_client = FireSpreadNetworkClient(validator_keypair=kp_val, verify_signatures=True)
+        fc = val_client.query_single_miner("http://miner.local", 1, kp_miner.ss58_address, ch, client=hc)
+    assert fc is not None
+    assert fc.hotkey == kp_miner.ss58_address
+
+
+def test_hybrid_validator_queries_live_localhost_miner():
+    """Spin up a real TCP uvicorn HTTP miner server and query it via FireSpreadValidator._collect_forecasts."""
+    ch, _ = _make_synthetic_challenge_and_truth(seed=105)
+    kp_remote = Keypair.create_from_uri("//FireSpreadTest/LiveTcpMiner")
+    remote_miner = WindSlopePhysicsMiner(uid=2, hotkey=kp_remote.ss58_address, miner_name="LiveHTTP-Physics")
+    app = create_miner_app(miner=remote_miner, signing_keypair=kp_remote)
+
+    port = _free_port()
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+
+    # Wait briefly until live TCP socket accepts health check
+    deadline = time.time() + 5.0
+    ready = False
+    while time.time() < deadline:
+        try:
+            r = httpx.get(f"http://127.0.0.1:{port}/health", timeout=0.5)
+            if r.status_code == 200:
+                ready = True
+                break
+        except Exception:
+            time.sleep(0.05)
+    assert ready, "Live uvicorn miner server failed to start"
+
+    try:
+        local_ml = CalibratedSpatioMLMiner(uid=1, hotkey="5LocalML")
+        placeholder_phys = WindSlopePhysicsMiner(uid=2, hotkey=kp_remote.ss58_address)
+        local_lazy = LazyStaticMiner(uid=4, hotkey="5LocalLazy")
+
+        val = FireSpreadValidator(
+            miners=[local_ml, placeholder_phys, local_lazy],
+            remote_endpoints={2: f"http://127.0.0.1:{port}"},
+        )
+        fcs = val._collect_forecasts(ch)
+        assert len(fcs) == 3
+        assert val.remote_hits == 1
+        live_fc = next(f for f in fcs if f.uid == 2)
+        assert live_fc.miner_name == "LiveHTTP-Physics"
+        assert live_fc.hotkey == kp_remote.ss58_address
+    finally:
+        server.should_exit = True
+        thread.join(timeout=3.0)

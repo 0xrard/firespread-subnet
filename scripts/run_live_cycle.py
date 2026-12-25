@@ -39,6 +39,16 @@ def main() -> None:
     parser.add_argument("--submit", action="store_true", help="Submit normalized weights to Bittensor Testnet")
     parser.add_argument("--max-clusters", type=int, default=12)
     parser.add_argument("--max-rounds", type=int, default=18)
+    parser.add_argument(
+        "--miner-endpoints",
+        default="",
+        help="Optional comma-separated UID=URL list for live HTTP miners (e.g. '1=http://127.0.0.1:8091,2=http://127.0.0.1:8092')",
+    )
+    parser.add_argument(
+        "--discover-axons",
+        action="store_true",
+        help="Auto-discover live miner HTTP Axons advertised on Bittensor Testnet metagraph",
+    )
     args = parser.parse_args()
 
     deploy_file = ROOT / "testnet_deployment.json"
@@ -46,10 +56,30 @@ def main() -> None:
     netuid = deploy_info.get("netuid")
 
     chain_client = BittensorChainClient(network="test", netuid=netuid)
-    miners = build_default_miners(deploy_info)
-    validator = FireSpreadValidator(miners=miners, chain_client=chain_client)
+    remote_endpoints: dict[int, str] = {}
+    if args.discover_axons and netuid is not None:
+        try:
+            remote_endpoints.update(chain_client.discover_axon_endpoints(netuid=netuid))
+        except Exception as exc:
+            print(f"[FireSpread] Axon discovery warning: {exc}", flush=True)
+    if args.miner_endpoints:
+        for pair in args.miner_endpoints.split(","):
+            if "=" in pair:
+                k, v = pair.split("=", 1)
+                remote_endpoints[int(k.strip())] = v.strip()
 
-    print(f"[FireSpread] Running live Australia cycle (netuid={netuid}, submit={args.submit})...", flush=True)
+    miners = build_default_miners(deploy_info)
+    validator = FireSpreadValidator(
+        miners=miners,
+        chain_client=chain_client,
+        remote_endpoints=remote_endpoints,
+    )
+
+    print(
+        f"[FireSpread] Running live Australia cycle (netuid={netuid}, submit={args.submit}, "
+        f"remote_miners={len(remote_endpoints)})...",
+        flush=True,
+    )
     payload = validator.run_live_cycle(
         max_clusters=args.max_clusters,
         max_verified_rounds=args.max_rounds,

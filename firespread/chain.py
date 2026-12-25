@@ -58,6 +58,9 @@ class BittensorChainClient:
         mg = sub.subnets.metagraph(netuid=nid)
         rows = []
         for n in mg:
+            axon = getattr(n, "axon", None)
+            axon_ip = str(getattr(axon, "ip", "") or "") if axon is not None else ""
+            axon_port = int(getattr(axon, "port", 0) or 0) if axon is not None else 0
             rows.append(
                 {
                     "uid": int(n.uid),
@@ -69,9 +72,38 @@ class BittensorChainClient:
                     "dividends": float(getattr(n, "dividends", 0.0)),
                     "emission": str(getattr(n, "emission", "0")),
                     "total_stake": str(getattr(n, "total_stake", "0")),
+                    "axon_ip": axon_ip,
+                    "axon_port": axon_port,
                 }
             )
         return rows
+
+    def discover_axon_endpoints(self, netuid: int | None = None) -> dict[int, str]:
+        """Return `{uid: 'http://ip:port'}` for all registered miners advertising a routable Axon on-chain."""
+        endpoints: dict[int, str] = {}
+        for row in self.get_metagraph_summary(netuid=netuid):
+            ip = row.get("axon_ip", "")
+            port = int(row.get("axon_port", 0))
+            if ip and ip not in {"0.0.0.0", "::"} and port > 0:
+                endpoints[int(row["uid"])] = f"http://{ip}:{port}"
+        return endpoints
+
+    def serve_axon(self, ip: str, port: int, netuid: int | None = None) -> dict[str, Any]:
+        """Publish this miner's HTTP endpoint on-chain using Bittensor v11 `bt.ServeAxon`."""
+        nid = netuid if netuid is not None else self.netuid
+        if nid is None:
+            return {"success": False, "message": "No NetUID configured"}
+        sub = self.connect()
+        w = self.wallet()
+        res = sub.execute(bt.ServeAxon(netuid=nid, ip=ip, port=int(port)), w)
+        return {
+            "success": bool(res.success),
+            "netuid": nid,
+            "ip": ip,
+            "port": int(port),
+            "extrinsic_id": getattr(res, "extrinsic_id", None),
+            "message": str(res.message),
+        }
 
     def submit_weights(
         self,

@@ -24,6 +24,7 @@ from firespread.miners import (
     LazyStaticMiner,
     WindSlopePhysicsMiner,
 )
+from firespread.network import FireSpreadNetworkClient
 from firespread.protocol import FireChallenge, MinerForecast, RoundSettlement
 from firespread.scoring import build_consensus_grid, settle_round
 
@@ -98,10 +99,33 @@ class FireSpreadValidator:
         self,
         miners: list[BaseFireMiner],
         chain_client: BittensorChainClient | None = None,
+        remote_endpoints: dict[int, str] | None = None,
+        network_client: FireSpreadNetworkClient | None = None,
     ) -> None:
         self.miners = miners
         self.chain_client = chain_client
+        self.remote_endpoints: dict[int, str] = dict(remote_endpoints or {})
+        self.network_client = network_client or FireSpreadNetworkClient()
         self.ema_scores: dict[int, float] = {m.uid: 0.0 for m in miners}
+        self.remote_hits: int = 0
+
+    def _collect_forecasts(self, challenge: FireChallenge) -> list[MinerForecast]:
+        """Query live HTTP miners (verifying sr25519 signatures) with seamless local reference fallback."""
+        remote_targets = [
+            (m.uid, m.hotkey, self.remote_endpoints[m.uid])
+            for m in self.miners
+            if m.uid in self.remote_endpoints
+        ]
+        remote_results = self.network_client.query_miners(remote_targets, challenge) if remote_targets else {}
+        self.remote_hits += len(remote_results)
+
+        forecasts: list[MinerForecast] = []
+        for m in self.miners:
+            if m.uid in remote_results:
+                forecasts.append(remote_results[m.uid])
+            else:
+                forecasts.append(m.forecast(challenge))
+        return forecasts
 
     def run_live_cycle(
         self,
@@ -205,7 +229,7 @@ class FireSpreadValidator:
                 for mm in ml_miners:
                     mm.fit_from_history(past_challenges, past_truths)
 
-            forecasts: list[MinerForecast] = [m.forecast(ch) for m in self.miners]
+            forecasts: list[MinerForecast] = self._collect_forecasts(ch)
 
             # Estimate approximate block stamps for settled historical rounds relative to current block
             commit_blk = None
@@ -298,7 +322,7 @@ class FireSpreadValidator:
                 max_frp=last_pass.max_frp,
                 location_name=loc_name,
             )
-            fcs = [m.forecast(ch_live) for m in self.miners]
+            fcs = self._collect_forecasts(ch_live)
             consensus = build_consensus_grid(fcs, norm_weights)
             high_risk_cells = sum(1 for row in consensus for v in row if v >= 0.18)
             risk_level, advisory = _plain_language_advisory(

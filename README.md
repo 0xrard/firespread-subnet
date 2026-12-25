@@ -46,17 +46,25 @@ firespread/
 │   ├── config.py           # Grid specs (21x21 @ 1km), NASA FIRMS & Open-Meteo URLs, hyperparameters
 │   ├── protocol.py         # Typed FireChallenge, MinerForecast (SHA-256 commit), RoundSettlement
 │   ├── scoring.py          # Proper scoring, Anti-Static Gate, Anti-Sybil/Copycat, Cloud Voiding, Consensus
-│   ├── chain.py            # Bittensor v11 SDK client (CommitWeights / SetWeights / Metagraph)
-│   ├── storage.py          # Supabase REST sync + JSON snapshot export
-│   ├── validator.py        # Walk-forward satellite settlement + live 12h consensus orchestrator
-│   ├── data/               # Keyless NASA FIRMS VIIRS ingestion, batched Open-Meteo weather + 90m DEM, grid features
-│   └── miners/             # 4 Testnet reference miners (Calibrated ML, Rothermel Wind Physics, Isotropic, Lazy Adversary)
+│   ├── chain.py            # Bittensor v11 SDK client (CommitWeights / SetWeights / ServeAxon / Metagraph)
+│   ├── network.py          # sr25519 hotkey signing/verification & concurrent HTTP validator client
+│   ├── miner_server.py     # Standalone FastAPI signed HTTP Miner node (/v1/forecast & /health)
+│   ├── storage.py          # Supabase REST sync (with stale pruning) + JSON snapshot export
+│   ├── validator.py        # Walk-forward satellite settlement + hybrid remote/local miner orchestrator
+│   ├── data/               # Keyless NASA FIRMS VIIRS, batched Open-Meteo + 24h outlook, 1km Copernicus DEM ocean mask, reverse-geocoding
+│   └── miners/             # 4 reference miners (Calibrated ML, Rothermel Wind Physics, Isotropic, Lazy Adversary)
 ├── scripts/
-│   ├── register_testnet_subnet.py  # Registers Testnet NetUID + 4 miners + subnet identity
-│   ├── run_live_cycle.py           # Runs live Australia satellite evaluation + optional on-chain weight commit
+│   ├── register_testnet_subnet.py  # Registers Testnet NetUID + miners + subnet identity
+│   ├── run_miner.py                # Launches a standalone signed HTTP Miner node (+ optional bt.ServeAxon)
+│   ├── run_live_cycle.py           # Runs live Australia satellite evaluation + hybrid remote miner queries + on-chain weight commit
 │   └── adversarial_sim.py          # 10-seed adversarial proof suite
+├── docs/
+│   ├── TESTNET.md          # Verifiable Bittensor Testnet NetUID 781 deployment receipt
+│   ├── MINING.md           # 5-minute external miner onboarding & sr25519 wire protocol guide
+│   └── adversarial_results.json
 ├── tests/
-│   └── test_scoring.py     # Pytest anti-gaming & proper-scoring test suite
+│   ├── test_scoring.py          # Proper scoring, anti-copycat, quadratic Sybil, cloud voiding & ocean mask tests
+│   └── test_network_protocol.py # End-to-end signed HTTP miner, sr25519 anti-spoofing & live TCP validator tests
 ├── supabase/schema.sql     # Postgres tables + public read-only RLS policies for Vercel frontend
 └── web/                    # Next.js 15 + MapLibre GL 3D-tilted satellite fire map & Time-Machine Audit UI
 ```
@@ -65,17 +73,20 @@ firespread/
 
 ## Quickstart (Local Verification in < 2 Minutes)
 
-### 1. Python Subnet & Anti-Gaming Tests
+### 1. Python Subnet, Cryptographic Protocol & Anti-Gaming Tests
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# Run unit tests (7/7)
+# Run full test suite (14/14: anti-gaming scoring + live sr25519 HTTP miner protocol)
 pytest -v
 
 # Run 10-seed adversarial anti-gaming proof
 python scripts/adversarial_sim.py
+
+# Optional: run a standalone signed HTTP miner node (see docs/MINING.md for NetUID 781 onboarding)
+python scripts/run_miner.py --model physics --port 8092 --ephemeral-key
 
 # Run live Australia NASA FIRMS + Open-Meteo cycle (zero API keys required!)
 python scripts/run_live_cycle.py
