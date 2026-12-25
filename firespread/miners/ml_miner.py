@@ -44,9 +44,10 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
             dtype=np.float64,
         )
         self._prior_intercept = -2.95
+        self._fitted_rounds = 0
 
     def fit_from_history(self, challenges: list[FireChallenge], ground_truths: list[list[list[float]]]) -> bool:
-        """Fit a strictly calibrated regularized logistic classifier on historical satellite pairs."""
+        """Fit a strictly calibrated logistic classifier on historical satellite pairs."""
         xs: list[np.ndarray] = []
         ys: list[np.ndarray] = []
         for ch, gt in zip(challenges, ground_truths):
@@ -71,16 +72,22 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         )
         pipe.fit(X_all, y_all)
         self._model = pipe
+        self._fitted_rounds = len(xs)
         return True
 
     def predict_grid(self, challenge: FireChallenge) -> list[list[float]]:
         n = challenge.grid_size
         X = extract_cell_features(challenge)
+        prior_logits = np.clip(X @ self._prior_coef + self._prior_intercept, -12.0, 12.0)
+        prior_probs = 1.0 / (1.0 + np.exp(-prior_logits))
+
         if self._model is not None:
-            probs = self._model.predict_proba(X)[:, 1]
+            ml_probs = self._model.predict_proba(X)[:, 1]
+            # Empirical-Bayes shrinkage: increase ML weight smoothly as verified satellite history grows
+            ml_weight = min(0.65, self._fitted_rounds / 25.0)
+            probs = (1.0 - ml_weight) * prior_probs + ml_weight * ml_probs
         else:
-            logits = np.clip(X @ self._prior_coef + self._prior_intercept, -12.0, 12.0)
-            probs = 1.0 / (1.0 + np.exp(-logits))
+            probs = prior_probs
 
         # Suppress far-field noise (>7km from any active pixel) smoothly
         far_mask = X[:, 1] > 7.5

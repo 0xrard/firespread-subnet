@@ -1,0 +1,40 @@
+{
+  "network": "test",
+  "netuid": 781,
+  "registered_at_utc": "2026-12-25T09:05:05.987789+00:00",
+  "block": 8737106,
+  "coldkey": "5HfvHjrEbRezLKGvgCiihyJmnZkDBMZxqKAmX6hVaB43LFTs",
+  "validator": {
+    "hotkey_name": "validator",
+    "hotkey": "5H6NXwsc9bQ7V5cmQH56ckxwkAnVd9vNNJ7RCYEx6782x2u9",
+    "uid": 0
+  },
+  "miners": {
+    "miner_ml": {
+      "hotkey": "5HgHBHUG3fDmSZoWTvqm5vPhMLieamnZscbP5HSgcb54ko6T",
+      "uid": 1,
+      "extrinsic_id": "8737085-0008"
+    },
+    "miner_physics": {
+      "hotkey": "5CMJ4BpunR3tDeb3RZFZL53EysLveJvWcK6ZouSfoedbkUm6",
+      "uid": null,
+      "extrinsic_id": "8737089-0007"
+    },
+    "miner_iso": {
+      "hotkey": "5FQxp5a1iNtpthGS5RqWW9LTSaZnMcF9j9RhSVxCoFfovDeB",
+      "uid": null,
+      "extrinsic_id": "8737093-0007"
+    },
+    "miner_lazy": {
+      "hotkey": "5EhBmKFPv5UycpSmUYYLTUzmsKK5N3dFSBScBcate1oQ26iD",
+      "uid": null,
+      "extrinsic_id": "8737098-0007"
+    }
+  },
+  "identity_set": true,
+  "stake_added": false,
+  "start_call": true,
+  "last_weights_tx": "8737295-0006",
+  "last_weights_mode": "commit_weights",
+  "last_weights_block": 8737295
+}

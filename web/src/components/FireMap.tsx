@@ -171,9 +171,11 @@ export default function FireMap({
             tileSize: 256,
             attribution: "Satellite © Esri · Fire Data © NASA LANCE FIRMS · Weather © Open-Meteo",
           },
-          "carto-labels": {
+          "esri-labels": {
             type: "raster",
-            tiles: ["https://basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}@2x.png"],
+            tiles: [
+              "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+            ],
             tileSize: 256,
           },
         },
@@ -191,8 +193,8 @@ export default function FireMap({
           {
             id: "labels-overlay",
             type: "raster",
-            source: "carto-labels",
-            paint: { "raster-opacity": 0.85 },
+            source: "esri-labels",
+            paint: { "raster-opacity": 0.78 },
           },
         ],
       },

@@ -45,6 +45,17 @@ def main() -> None:
         submit_on_chain=args.submit,
     )
 
+    st = payload["subnet_status"]
+    if st.get("last_weights_tx"):
+        deploy_info["last_weights_tx"] = st["last_weights_tx"]
+        deploy_info["last_weights_mode"] = st.get("last_weights_mode", "commit_weights")
+        deploy_info["last_weights_block"] = st.get("current_block")
+        if deploy_file.exists():
+            deploy_file.write_text(json.dumps(deploy_info, indent=2))
+    elif deploy_info.get("last_weights_tx"):
+        st["last_weights_tx"] = deploy_info["last_weights_tx"]
+        st["last_weights_mode"] = deploy_info.get("last_weights_mode", "commit_weights")
+
     storage = FireSpreadStorage(
         snapshot_paths=[
             ROOT / "data" / "firespread_snapshot.json",
@@ -54,7 +65,6 @@ def main() -> None:
     written = storage.write_snapshot(payload)
     supa_res = storage.sync_supabase(payload)
 
-    st = payload["subnet_status"]
     print("\n=== FIRESPREAD LIVE CYCLE SUMMARY ===")
     print(f"  Testnet NetUID:         {st['netuid']} (block {st['current_block']})")
     print(f"  Australia 7d VIIRS:     {st['total_detections_7d']:,} detections ({st['detections_24h']:,} in last 24h)")

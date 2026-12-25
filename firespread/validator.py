@@ -62,21 +62,26 @@ def _plain_language_advisory(
 def build_default_miners(deployment_info: dict[str, Any] | None = None) -> list[BaseFireMiner]:
     """Instantiate the 4 Testnet reference miners (3 honest diverse models + 1 lazy adversary)."""
     miners_meta = (deployment_info or {}).get("miners", {})
+
+    def _uid(key: str, default: int) -> int:
+        val = miners_meta.get(key, {}).get("uid")
+        return int(val) if val is not None else default
+
     return [
         CalibratedSpatioMLMiner(
-            uid=int(miners_meta.get("miner_ml", {}).get("uid", 1)),
+            uid=_uid("miner_ml", 1),
             hotkey=str(miners_meta.get("miner_ml", {}).get("hotkey", "5HgHBHUG3fDmSZoWTvqm5vPhMLieamnZscbP5HSgcb54ko6T")),
         ),
         WindSlopePhysicsMiner(
-            uid=int(miners_meta.get("miner_physics", {}).get("uid", 2)),
+            uid=_uid("miner_physics", 2),
             hotkey=str(miners_meta.get("miner_physics", {}).get("hotkey", "5CMJ4BpunR3tDeb3RZFZL53EysLveJvWcK6ZouSfoedbkUm6")),
         ),
         IsotropicDiffusionMiner(
-            uid=int(miners_meta.get("miner_iso", {}).get("uid", 3)),
+            uid=_uid("miner_iso", 3),
             hotkey=str(miners_meta.get("miner_iso", {}).get("hotkey", "5FQxp5a1iNtpthGS5RqWW9LTSaZnMcF9j9RhSVxCoFfovDeB")),
         ),
         LazyStaticMiner(
-            uid=int(miners_meta.get("miner_lazy", {}).get("uid", 4)),
+            uid=_uid("miner_lazy", 4),
             hotkey=str(miners_meta.get("miner_lazy", {}).get("hotkey", "5EhBmKFPv5UycpSmUYYLTUzmsKK5N3dFSBScBcate1oQ26iD")),
         ),
     ]
@@ -181,6 +186,7 @@ class FireSpreadValidator:
         verified_rounds: list[RoundSettlement] = []
         per_miner_brier: dict[int, list[float]] = {m.uid: [] for m in self.miners}
         per_miner_skill: dict[int, list[float]] = {m.uid: [] for m in self.miners}
+        static_briers: list[float] = []
 
         ml_miners = [m for m in self.miners if isinstance(m, CalibratedSpatioMLMiner)]
 
@@ -214,6 +220,7 @@ class FireSpreadValidator:
             if not settlement.voided:
                 past_challenges.append(ch)
                 past_truths.append(gt_grid)
+                static_briers.append(settlement.static_baseline_brier)
                 for ms in settlement.miner_scores:
                     per_miner_brier[ms.uid].append(ms.brier_score)
                     per_miner_skill[ms.uid].append(ms.skill_vs_static)
@@ -233,11 +240,21 @@ class FireSpreadValidator:
         # 3. Optional live Testnet weight submission
         tx_result: WeightSubmissionResult | None = None
         if submit_on_chain and self.chain_client is not None and self.chain_client.netuid is not None:
-            uids = [m.uid for m in self.miners]
-            weights = [norm_weights[m.uid] for m in self.miners]
-            tx_result = self.chain_client.submit_weights(uids=uids, weights=weights)
-            if verified_rounds and tx_result.extrinsic_id:
-                verified_rounds[-1].set_weights_tx = tx_result.extrinsic_id
+            try:
+                mg = self.chain_client.get_metagraph_summary()
+                registered_uids = {int(row["uid"]) for row in mg}
+            except Exception:
+                registered_uids = set()
+            if registered_uids:
+                uids = [m.uid for m in self.miners if m.uid in registered_uids]
+                weights = [norm_weights[m.uid] for m in self.miners if m.uid in registered_uids]
+            else:
+                uids = [m.uid for m in self.miners]
+                weights = [norm_weights[m.uid] for m in self.miners]
+            if uids:
+                tx_result = self.chain_client.submit_weights(uids=uids, weights=weights)
+                if verified_rounds and tx_result.extrinsic_id:
+                    verified_rounds[-1].set_weights_tx = tx_result.extrinsic_id
 
         # 4. Generate LIVE 12-hour forward forecasts for active fire clusters right now
         live_forecasts: list[dict[str, Any]] = []
@@ -328,19 +345,25 @@ class FireSpreadValidator:
                 }
             )
 
-        # 5. Build Miner Leaderboard
+        # 5. Build Miner Leaderboard (standard pooled Brier Skill Score across all settled passes)
         leaderboard = []
+        total_static_brier = sum(static_briers)
         for m in self.miners:
             briers = per_miner_brier[m.uid]
-            skills = per_miner_skill[m.uid]
+            avg_brier = (sum(briers) / len(briers)) if briers else 0.0
+            pooled_skill = (
+                1.0 - (sum(briers) / total_static_brier)
+                if briers and total_static_brier > 1e-9
+                else 0.0
+            )
             leaderboard.append(
                 {
                     "uid": m.uid,
                     "hotkey": m.hotkey,
                     "miner_name": m.miner_name,
                     "model_family": m.model_family,
-                    "avg_brier": round(sum(briers) / len(briers), 5) if briers else 0.0,
-                    "avg_skill_vs_static": round(sum(skills) / len(skills), 4) if skills else 0.0,
+                    "avg_brier": round(avg_brier, 5),
+                    "avg_skill_vs_static": round(pooled_skill, 4),
                     "ema_score": round(self.ema_scores.get(m.uid, 0.0), 5),
                     "normalized_weight": round(norm_weights.get(m.uid, 0.0), 5),
                     "rounds_scored": len(briers),

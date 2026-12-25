@@ -58,10 +58,23 @@ def fetch_weather_batch(
         "timezone": "UTC",
     }
 
-    with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.1"}) as client:
-        resp = client.get(OPEN_METEO_FORECAST_URL, params=params)
-        resp.raise_for_status()
-        data = resp.json()
+    import time
+
+    last_exc: Exception | None = None
+    data = None
+    for attempt in range(3):
+        try:
+            with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.1"}) as client:
+                resp = client.get(OPEN_METEO_FORECAST_URL, params=params)
+                resp.raise_for_status()
+                data = resp.json()
+                break
+        except Exception as exc:
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
+    if data is None:
+        raise RuntimeError(f"Open-Meteo weather fetch failed after 3 attempts: {last_exc}") from last_exc
 
     items = data if isinstance(data, list) else [data]
     result: dict[tuple[float, float], dict[datetime, dict[str, float]]] = {}

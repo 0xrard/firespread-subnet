@@ -155,9 +155,16 @@ def settle_round(
     }
     consensus_grid = build_consensus_grid(forecasts, prior_norm)
 
-    # Cloud-Aware Voiding or empty ROI guard
-    if eff_cloud > CLOUD_VOID_THRESHOLD_PCT or roi_count == 0:
-        reason = f"Cloud cover {eff_cloud:.1f}% > {CLOUD_VOID_THRESHOLD_PCT:.0f}% threshold" if eff_cloud > CLOUD_VOID_THRESHOLD_PCT else "Empty ROI"
+    changed_cells = int(np.sum(np.abs(g1[roi_mask] - g0[roi_mask]) > 0.0)) if roi_count > 0 else 0
+
+    # Cloud-Aware Voiding, empty ROI, or zero-delta static thermal anomaly guard
+    if eff_cloud > CLOUD_VOID_THRESHOLD_PCT or roi_count == 0 or changed_cells == 0:
+        if eff_cloud > CLOUD_VOID_THRESHOLD_PCT:
+            reason = f"Cloud cover {eff_cloud:.1f}% > {CLOUD_VOID_THRESHOLD_PCT:.0f}% threshold"
+        elif roi_count == 0:
+            reason = "Empty ROI"
+        else:
+            reason = "Zero spread/burnout delta (static thermal anomaly)"
         settlement = RoundSettlement(
             round_id=challenge.round_id,
             cluster_id=challenge.cluster_id,

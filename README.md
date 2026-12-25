@@ -3,6 +3,8 @@
 > **One-sentence pitch:** A Bittensor subnet where competing AI models forecast 6–12 hour wildfire spread probabilities and are scored automatically against real NASA FIRMS VIIRS satellite overpasses.
 
 **Hackathon:** 2026 Bittensor Global Hackathon (Track 1: Build a Subnet)  
+**Live Bittensor Testnet NetUID:** **`781`** (`SetSubnetIdentity = True`, `StartCall = True`, first `CommitWeights` extrinsic: `8737295-0006` — see [docs/TESTNET.md](docs/TESTNET.md))  
+**Live Zero-Wallet Demo (30-Second Judge Walkthrough):** https://firespread-subnet-agjc.vercel.app/  
 **Phase-1 Active Season Launch Region:** Australia (Mainland + Tasmania — global coordinate-agnostic protocol)  
 **Data Sources (100% Open & Keyless):** NASA LANCE FIRMS VIIRS 375m (`NOAA-20` + `NOAA-21`) & Open-Meteo Weather + 90m Copernicus DEM Elevation.
 
