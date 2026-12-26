@@ -147,7 +147,7 @@ export default function FireSpreadDashboard() {
   const [show24hWeather, setShow24hWeather] = useState(false);
   const [showFireList, setShowFireList] = useState(false);
   const [showChainDetails, setShowChainDetails] = useState(false);
-  const [showAllRounds, setShowAllRounds] = useState(false);
+  const [checksPage, setChecksPage] = useState(1);
   const [fireSheetOpen, setFireSheetOpen] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
@@ -1051,91 +1051,109 @@ export default function FireSpreadDashboard() {
             </div>
           </section>
 
-          {/* 3. Clean Compact Recent NASA Checks (Top 5 + Show All Toggle) */}
-          <section className="rounded-2xl border border-white/10 bg-[#11141c] p-4 sm:p-5">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-bold text-white sm:text-base">Recent NASA Checks</h2>
-                <p className="text-[11px] text-zinc-400">
-                  Tap any verified fire to inspect the before/after proof on the map
-                </p>
-              </div>
-              <span className="rounded-full bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-400">
-                {snapshot.verified_rounds.length} total
-              </span>
-            </div>
+          {/* 3. Clean Paginated Recent NASA Checks (5 per page — zero endless scroll!) */}
+          {(() => {
+            const perPage = 5;
+            const totalChecks = snapshot.verified_rounds.length;
+            const totalPages = Math.max(1, Math.ceil(totalChecks / perPage));
+            const safePage = Math.min(checksPage, totalPages);
+            const startIdx = (safePage - 1) * perPage;
+            const pageItems = snapshot.verified_rounds.slice(startIdx, startIdx + perPage);
 
-            <div className="flex flex-col divide-y divide-white/8">
-              {(showAllRounds ? snapshot.verified_rounds : snapshot.verified_rounds.slice(0, 5)).map((r) => {
-                const positive = !r.voided && r.consensus_skill_vs_static >= 0;
-                return (
-                  <div
-                    key={r.round_id}
-                    className="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-white sm:text-sm">
-                        {r.location_name || r.region}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-zinc-400">
-                        {r.voided
-                          ? `Skipped · ${r.void_reason}`
-                          : `Checked ${r.horizon_hours.toFixed(0)}h later · Brier ${r.consensus_brier.toFixed(3)}`}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2">
-                      {r.voided ? (
-                        <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-400">
-                          Voided
-                        </span>
-                      ) : (
-                        <>
-                          <span
-                            className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
-                              positive
-                                ? "bg-emerald-500/15 text-emerald-300"
-                                : "bg-amber-500/15 text-amber-300"
-                            }`}
-                          >
-                            {positive ? "+" : ""}
-                            {(r.consensus_skill_vs_static * 100).toFixed(0)}%
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleInspectAuditOnMap(r);
-                              window.scrollTo({ top: 0, behavior: "smooth" });
-                            }}
-                            className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-950 transition hover:bg-zinc-200 cursor-pointer"
-                          >
-                            Proof
-                          </button>
-                        </>
-                      )}
-                    </div>
+            return (
+              <section className="rounded-2xl border border-white/10 bg-[#11141c] p-4 sm:p-5">
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-white sm:text-base">Recent NASA Checks</h2>
+                    <p className="text-[11px] text-zinc-400">
+                      Tap any verified fire to inspect the before/after proof on the map
+                    </p>
                   </div>
-                );
-              })}
-            </div>
+                  <span className="shrink-0 rounded-full bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-400">
+                    {totalChecks} total
+                  </span>
+                </div>
 
-            {snapshot.verified_rounds.length > 5 && (
-              <button
-                type="button"
-                onClick={() => setShowAllRounds((v) => !v)}
-                className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/8 bg-zinc-900/70 py-2 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-white cursor-pointer"
-              >
-                {showAllRounds
-                  ? "Show fewer checks"
-                  : `Show all ${snapshot.verified_rounds.length} NASA checks`}
-                {showAllRounds ? (
-                  <ChevronUp className="h-3.5 w-3.5" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5" />
+                <div className="flex flex-col divide-y divide-white/8">
+                  {pageItems.map((r) => {
+                    const positive = !r.voided && r.consensus_skill_vs_static >= 0;
+                    return (
+                      <div
+                        key={r.round_id}
+                        className="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-medium text-white sm:text-sm">
+                            {r.location_name || r.region}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-zinc-400">
+                            {r.voided
+                              ? `Skipped · ${r.void_reason}`
+                              : `Checked ${r.horizon_hours.toFixed(0)}h later · Brier ${r.consensus_brier.toFixed(3)}`}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          {r.voided ? (
+                            <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-400">
+                              Voided
+                            </span>
+                          ) : (
+                            <>
+                              <span
+                                className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                                  positive
+                                    ? "bg-emerald-500/15 text-emerald-300"
+                                    : "bg-amber-500/15 text-amber-300"
+                                }`}
+                              >
+                                {positive ? "+" : ""}
+                                {(r.consensus_skill_vs_static * 100).toFixed(0)}%
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleInspectAuditOnMap(r);
+                                  window.scrollTo({ top: 0, behavior: "smooth" });
+                                }}
+                                className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-950 transition hover:bg-zinc-200 cursor-pointer"
+                              >
+                                Proof
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {totalPages > 1 && (
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/8 pt-3">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setChecksPage((p) => Math.max(1, p - 1))}
+                      className="rounded-full border border-white/10 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
+                    >
+                      Prev
+                    </button>
+                    <span className="text-[11px] font-medium text-zinc-400">
+                      Page <span className="font-mono text-white">{safePage}</span> / {totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setChecksPage((p) => Math.min(totalPages, p + 1))}
+                      className="rounded-full border border-white/10 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
                 )}
-              </button>
-            )}
-          </section>
+              </section>
+            );
+          })()}
         </main>
       )}
 
