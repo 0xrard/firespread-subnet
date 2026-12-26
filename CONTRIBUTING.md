@@ -1,0 +1,45 @@
+# Contributing to FireSpread
+
+Thank you for your interest in contributing to **FireSpread** — an open-source Bittensor wildfire spread forecasting subnet (**Testnet NetUID `781`**).
+
+## Ways to Contribute
+
+1. **Run or Build a Better Fire-Spread Miner**
+   - Follow [`docs/MINING.md`](docs/MINING.md) to run a standalone `sr25519`-signed HTTP miner node on Bittensor Testnet **NetUID `781`**.
+   - Compete against the reference miners (`EmberML-WindSlope`, `RothermelWind-CA`, `IsotropicKernel-Base`) with your own physics, ML, or satellite-fusion model.
+2. **Improve Data & Features**
+   - Multi-region bounding boxes (Indonesia peatland fires, Western North America, Mediterranean Europe).
+   - Vegetation/fuel layers (e.g., Sentinel-2 NDVI / land-cover masks) or geostationary satellite ingestion (Himawari-9 / GOES-18).
+3. **Frontend & Accessibility**
+   - Improvements to the zero-wallet MapLibre GL map and `AI Network` inspection interface in [`web/`](web/).
+4. **Bug Reports & Incentive Audits**
+   - Open a GitHub Issue with reproduction steps if you spot a scoring edge case, UI bug, or potential anti-gaming vector.
+
+## Local Development Setup
+
+### Python Subnet & Tests
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pytest -v
+```
+
+### Next.js Web Frontend
+```bash
+cd web
+npm install
+npm run dev
+npm run build
+```
+
+## Pull Request Checklist
+
+- Keep changes focused and well-scoped.
+- Ensure `pytest -v` passes (all scoring, ocean-mask, and signed `sr25519` protocol tests) for Python changes.
+- Ensure `npm run build` succeeds with zero lint/type errors for frontend changes in `web/`.
+- **Never commit secrets, `.env` files, API keys, or `~/.bittensor/wallets` private keys.**
+
+## License
+
+By contributing, you agree that your contributions will be licensed under the [MIT License](LICENSE).
