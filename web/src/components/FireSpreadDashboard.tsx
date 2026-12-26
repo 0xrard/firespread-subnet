@@ -8,6 +8,7 @@ import {
   CloudRain,
   Compass,
   Droplets,
+  ExternalLink,
   Flame,
   RefreshCw,
   ShieldCheck,
@@ -750,22 +751,25 @@ export default function FireSpreadDashboard() {
                       </div>
                     )}
 
-                    {/* Action Pill Button (Google Maps Style) */}
-                    <a
-                      href={googleMapsSatelliteUrl(
-                        selectedLive.hotspot_lat ?? selectedLive.center_lat,
-                        selectedLive.hotspot_lon ?? selectedLive.center_lon
-                      )}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-3.5 flex w-full items-center justify-center rounded-full bg-sky-400/15 py-2.5 text-xs font-semibold text-sky-300 ring-1 ring-sky-400/30 transition hover:bg-sky-400/25"
-                    >
-                      Open exact location in Google Maps ↗
-                    </a>
+                    {/* Native Google-Maps-Style Action Pill */}
+                    <div className="mt-3.5 border-t border-white/8 pt-3.5">
+                      <a
+                        href={googleMapsSatelliteUrl(
+                          selectedLive.hotspot_lat ?? selectedLive.center_lat,
+                          selectedLive.hotspot_lon ?? selectedLive.center_lon
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98]"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open in Google Maps
+                      </a>
 
-                    <p className="mt-2.5 text-center text-[10px] leading-relaxed text-zinc-500">
-                      Experimental AI forecast (1 km grid) — not an official emergency alert. Always follow local fire authority evacuation orders.
-                    </p>
+                      <p className="mt-3 text-[10px] leading-relaxed text-zinc-500">
+                        Experimental AI forecast (1 km grid) — not an official emergency alert. Always follow local fire authority evacuation orders.
+                      </p>
+                    </div>
                   </div>
                 ) : selectedAudit ? (
                   <div>
@@ -798,14 +802,17 @@ export default function FireSpreadDashboard() {
                       </div>
                     </div>
 
-                    <a
-                      href={googleMapsSatelliteUrl(selectedAudit.center_lat, selectedAudit.center_lon)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="mt-3.5 flex w-full items-center justify-center rounded-full bg-emerald-400/15 py-2.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/30 transition hover:bg-emerald-400/25"
-                    >
-                      Inspect site in Google Maps ↗
-                    </a>
+                    <div className="mt-3.5 border-t border-white/8 pt-3.5">
+                      <a
+                        href={googleMapsSatelliteUrl(selectedAudit.center_lat, selectedAudit.center_lon)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98]"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Open in Google Maps
+                      </a>
+                    </div>
                   </div>
                 ) : null}
               </div>
