@@ -14,6 +14,7 @@ interface FireMapProps {
   selectedLive: LiveForecast | null;
   selectedAudit: VerifiedRound | null;
   fireSheetOpen: boolean;
+  focusTrigger?: number;
   activeProbGrid: number[][] | null;
   auditReveal: number; // 0 = AI prediction before, 100 = full actual NASA fire 12h later
   onSelectLive: (item: LiveForecast) => void;
@@ -215,6 +216,7 @@ export default function FireMap({
   selectedLive,
   selectedAudit,
   fireSheetOpen,
+  focusTrigger = 0,
   activeProbGrid,
   auditReveal,
   onSelectLive,
@@ -229,7 +231,7 @@ export default function FireMap({
   onDismissSheetRef.current = onDismissSheet;
   const [inspectedCell, setInspectedCell] = useState<InspectedCell | null>(null);
   const [showAttribution, setShowAttribution] = useState(false);
-  const [viewMode, setViewMode] = useState<"fire" | "region" | "australia">("fire");
+  const [viewMode, setViewMode] = useState<"fire" | "region" | "australia">("australia");
 
   const activeItem = mapMode === "live" ? selectedLive : selectedAudit;
 
@@ -373,9 +375,9 @@ export default function FireMap({
           },
         ],
       },
-      center: [133.5, -28.0],
-      zoom: 4.0,
-      pitch: 24,
+      center: [133.5, -27.5],
+      zoom: 3.6,
+      pitch: 0,
       bearing: 0,
       attributionControl: false,
     });
@@ -384,6 +386,18 @@ export default function FireMap({
 
     map.on("load", () => {
       styleReadyRef.current = true;
+      map.fitBounds(
+        [
+          [112.0, -44.2],
+          [154.8, -10.2],
+        ],
+        {
+          padding: { top: 56, bottom: 52, left: 16, right: 44 },
+          pitch: 0,
+          bearing: 0,
+          duration: 0,
+        }
+      );
       const emptyFC: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
       // --- SMOOTH ORGANIC CONTOUR LAYERS (Google Maps Wildfire Aesthetic) ---
@@ -686,10 +700,10 @@ export default function FireMap({
     }
   }, [layersData, mapMode, visualStyle, auditReveal]);
 
-  // Smooth flyTo when selected fire changes
+  // Smooth flyTo ONLY after user explicitly selects a fire (keeps initial load at All Australia overview)
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !activeItem) return;
+    if (!map || !activeItem || focusTrigger <= 0) return;
     setViewMode("fire");
     if (styleReadyRef.current && map.getLayer("roads-overlay")) {
       map.setPaintProperty("roads-overlay", "raster-opacity", 0.42);
@@ -703,7 +717,7 @@ export default function FireMap({
       duration: 1000,
       essential: true,
     });
-  }, [activeItem?.center_lat, activeItem?.center_lon]);
+  }, [activeItem?.center_lat, activeItem?.center_lon, focusTrigger]);
 
   // Minimal clean fire markers across Australia
   useEffect(() => {

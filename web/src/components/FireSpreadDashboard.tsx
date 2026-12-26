@@ -150,6 +150,7 @@ export default function FireSpreadDashboard() {
   const [checksPage, setChecksPage] = useState(1);
   const [checksSort, setChecksSort] = useState<"newest" | "best" | "lowest">("newest");
   const [fireSheetOpen, setFireSheetOpen] = useState(false);
+  const [focusTrigger, setFocusTrigger] = useState(0);
   const [sheetDragY, setSheetDragY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
   const sheetScrollRef = useRef<HTMLDivElement | null>(null);
@@ -159,6 +160,7 @@ export default function FireSpreadDashboard() {
     setShow24hWeather(false);
     setSheetDragY(0);
     setFireSheetOpen(true);
+    setFocusTrigger((n) => n + 1);
     if (fromList) {
       setShowFireList(false);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -169,6 +171,7 @@ export default function FireSpreadDashboard() {
     setSelectedAudit(vr);
     setSheetDragY(0);
     setFireSheetOpen(true);
+    setFocusTrigger((n) => n + 1);
     if (fromList) {
       setShowFireList(false);
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -294,6 +297,7 @@ export default function FireSpreadDashboard() {
     setSelectedAudit(round);
     setMapMode("audit");
     setAuditReveal(100);
+    setFocusTrigger((n) => n + 1);
     setMainTab("map");
   };
 
@@ -385,6 +389,7 @@ export default function FireSpreadDashboard() {
                 selectedLive={selectedLive}
                 selectedAudit={selectedAudit}
                 fireSheetOpen={fireSheetOpen}
+                focusTrigger={focusTrigger}
                 activeProbGrid={activeProbGrid}
                 auditReveal={auditReveal}
                 onSelectLive={handleOpenLiveFire}
@@ -416,6 +421,7 @@ export default function FireSpreadDashboard() {
                     type="button"
                     onClick={() => {
                       setMapMode("audit");
+                      setFocusTrigger((n) => n + 1);
                       handleCloseSheet();
                     }}
                     className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
