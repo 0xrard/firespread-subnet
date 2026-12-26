@@ -30,12 +30,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Restore DEM & Geocode cache
+      - name: Restore DEM, Geocode & Validator Receipt-Store state
         uses: actions/cache@v4
         with:
-          path: data/cache
-          key: firespread-cache-v1-${{ github.run_id }}
+          path: |
+            data/cache
+            data/validator_state.json
+          key: firespread-state-v2-${{ github.run_id }}
           restore-keys: |
+            firespread-state-v2-
             firespread-cache-v1-
 
       - name: Run live Australia NASA FIRMS cycle & sync to Supabase
@@ -46,4 +49,4 @@ jobs:
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
             echo "::warning::SUPABASE_SERVICE_KEY secret is not configured in GitHub Repo Settings -> Secrets and variables -> Actions. Running cycle without Supabase upsert."
           fi
-          python scripts/run_live_cycle.py
+          python scripts/run_live_cycle.py --discover-axons --state-file data/validator_state.json

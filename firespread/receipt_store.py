@@ -114,6 +114,89 @@ class ValidatorReceiptStore:
             self.save()
         return ch_hash
 
+    def _verify_receipt_integrity(
+        self,
+        receipt: ForecastReceipt,
+        challenge: FireChallenge | None,
+        t1_dt: datetime | None = None,
+    ) -> tuple[bool, str]:
+        """Verify receipt commitment hash, pre-outcome timing, anti-backdate bounds, and sr25519 signature (B-01)."""
+        try:
+            rec_dt = _parse_utc(receipt.received_at_utc)
+            dl_dt = _parse_utc(receipt.deadline_utc)
+            t0_dt = _parse_utc(receipt.t0_utc)
+            sub_dt = _parse_utc(receipt.submitted_at_utc)
+        except Exception:
+            return False, "invalid_receipt_timestamp"
+
+        if rec_dt > dl_dt:
+            return False, f"late_after_deadline ({rec_dt.isoformat()} > {dl_dt.isoformat()})"
+        if t1_dt is not None and rec_dt >= t1_dt:
+            return False, f"received_after_t1 ({rec_dt.isoformat()} >= {t1_dt.isoformat()})"
+
+        # Reject backdated or future-dated submitted_at_utc relative to t0 / received_at / deadline
+        if sub_dt > dl_dt:
+            return False, "submitted_after_deadline"
+        if sub_dt > rec_dt + timedelta(seconds=60):
+            return False, "submitted_in_future_vs_received"
+        if sub_dt < t0_dt - timedelta(minutes=10):
+            return False, "submitted_backdated_before_t0"
+        if t1_dt is not None and sub_dt >= t1_dt:
+            return False, "submitted_after_t1"
+
+        # Verify commitment hash matches prob_grid
+        fc_check = MinerForecast(
+            uid=receipt.uid,
+            hotkey=receipt.hotkey,
+            miner_name=receipt.miner_name,
+            model_family=receipt.model_family,
+            round_id=receipt.round_id,
+            prob_grid=receipt.prob_grid,
+            latency_ms=receipt.latency_ms,
+            submitted_at_utc=receipt.submitted_at_utc,
+            commitment_hash="",
+            source=receipt.source,
+            arrival_ms=receipt.arrival_ms,
+            signature=receipt.signature,
+            challenge_hash=receipt.challenge_hash,
+            received_at_utc=receipt.received_at_utc,
+        )
+        if fc_check.compute_commitment_hash() != receipt.commitment_hash:
+            return False, "commitment_hash_mismatch"
+
+        if challenge is not None:
+            expected_ch_hash = challenge.compute_challenge_hash()
+            if receipt.challenge_hash != expected_ch_hash:
+                return False, "challenge_hash_mismatch"
+
+        # Cryptographically verify sr25519 signature for ALL remote receipts or any receipt carrying a signature
+        if receipt.source == "remote" or bool(receipt.signature):
+            if not receipt.signature:
+                return False, "missing_remote_signature"
+            from firespread.network import verify_forecast_signature
+
+            netuid = int(challenge.netuid) if challenge is not None else 781
+            val_hk = str(challenge.validator_hotkey) if challenge is not None else ""
+            nonce = str(challenge.nonce) if challenge is not None else ""
+            dl_sig = str(challenge.deadline_utc) if (challenge is not None and challenge.deadline_utc) else receipt.deadline_utc
+            sig_ok = verify_forecast_signature(
+                hotkey_ss58=receipt.hotkey,
+                round_id=receipt.round_id,
+                uid=receipt.uid,
+                commitment_hash=receipt.commitment_hash,
+                submitted_at_utc=receipt.submitted_at_utc,
+                signature_hex=receipt.signature,
+                challenge_hash=receipt.challenge_hash,
+                netuid=netuid,
+                validator_hotkey=val_hk,
+                nonce=nonce,
+                deadline_utc=dl_sig,
+            )
+            if not sig_ok:
+                return False, "invalid_receipt_signature"
+
+        return True, "ok"
+
     def record_receipt(
         self,
         challenge: FireChallenge,
@@ -121,7 +204,7 @@ class ValidatorReceiptStore:
         received_at_utc: datetime | str | None = None,
         commit_block: int | None = None,
     ) -> tuple[bool, str, ForecastReceipt | None]:
-        """Validate pre-outcome timing & integrity, then persist an immutable receipt."""
+        """Validate pre-outcome timing, signature & integrity, then persist an immutable receipt."""
         if challenge.round_id in self.settled_rounds:
             return False, "round_already_settled", None
 
@@ -141,19 +224,13 @@ class ValidatorReceiptStore:
         if forecast.round_id != challenge.round_id:
             return False, "round_id_mismatch", None
 
-        ch_hash = self.register_challenge(challenge, commit_block=commit_block)
+        ch_hash = challenge.compute_challenge_hash()
         if forecast.challenge_hash and forecast.challenge_hash != ch_hash:
             return False, "challenge_hash_mismatch", None
 
         expected_commit = forecast.compute_commitment_hash()
         if forecast.commitment_hash != expected_commit:
             return False, "commitment_hash_mismatch", None
-
-        entry = self.pending_rounds[challenge.round_id]
-        uid_key = str(int(forecast.uid))
-        if uid_key in entry["receipts"]:
-            # Idempotent: keep the earliest valid commitment for (round_id, uid)
-            return False, "duplicate_receipt_for_uid", None
 
         receipt = ForecastReceipt(
             round_id=challenge.round_id,
@@ -176,6 +253,18 @@ class ValidatorReceiptStore:
             prob_grid=forecast.prob_grid,
             commit_block=commit_block,
         )
+
+        ok_sig, reason = self._verify_receipt_integrity(receipt, challenge=challenge)
+        if not ok_sig:
+            return False, reason, None
+
+        self.register_challenge(challenge, commit_block=commit_block)
+        entry = self.pending_rounds[challenge.round_id]
+        uid_key = str(int(forecast.uid))
+        if uid_key in entry["receipts"]:
+            # Idempotent: keep the earliest valid commitment for (round_id, uid)
+            return False, "duplicate_receipt_for_uid", None
+
         entry["receipts"][uid_key] = receipt.to_dict()
         self.save()
         return True, "accepted", receipt
@@ -229,18 +318,21 @@ class ValidatorReceiptStore:
             out.append((ch, receipts, entry))
         return out
 
-    def receipts_to_forecasts(self, receipts: list[ForecastReceipt], t1_utc: datetime | str) -> list[MinerForecast]:
-        """Convert stored receipts to MinerForecasts, strictly rejecting any receipt timestamped after T1."""
+    def receipts_to_forecasts(
+        self,
+        receipts: list[ForecastReceipt],
+        t1_utc: datetime | str,
+        challenge: FireChallenge | None = None,
+    ) -> list[MinerForecast]:
+        """Convert stored receipts to MinerForecasts, re-verifying signatures & pre-outcome bounds (B-01)."""
         t1_dt = _parse_utc(t1_utc) if isinstance(t1_utc, str) else t1_utc.astimezone(timezone.utc)
         valid: list[MinerForecast] = []
         for r in receipts:
             rec_key = f"{r.round_id}:{r.uid}"
             if rec_key in self.settled_receipt_keys:
                 continue
-            rec_dt = _parse_utc(r.received_at_utc)
-            dl_dt = _parse_utc(r.deadline_utc)
-            if rec_dt > dl_dt or rec_dt >= t1_dt:
-                # Reject any post-outcome / post-deadline receipt
+            ok, _ = self._verify_receipt_integrity(r, challenge=challenge, t1_dt=t1_dt)
+            if not ok:
                 continue
             fc = MinerForecast(
                 uid=r.uid,
@@ -258,8 +350,6 @@ class ValidatorReceiptStore:
                 challenge_hash=r.challenge_hash,
                 received_at_utc=r.received_at_utc,
             )
-            if fc.compute_commitment_hash() != r.commitment_hash:
-                continue
             valid.append(fc)
         return valid
 

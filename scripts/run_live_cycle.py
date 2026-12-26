@@ -48,8 +48,16 @@ def main() -> None:
     )
     parser.add_argument(
         "--discover-axons",
+        dest="discover_axons",
         action="store_true",
-        help="Auto-discover live miner HTTP Axons advertised on Bittensor metagraph (dynamic UIDs >= 1)",
+        default=True,
+        help="Auto-discover live miner HTTP Axons advertised on Bittensor metagraph (enabled by default; UIDs >= 1)",
+    )
+    parser.add_argument(
+        "--no-discover-axons",
+        dest="discover_axons",
+        action="store_false",
+        help="Disable automatic metagraph Axon discovery (offline/local testing only)",
     )
     parser.add_argument(
         "--state-file",
@@ -59,7 +67,7 @@ def main() -> None:
     parser.add_argument(
         "--allow-private-endpoints",
         action="store_true",
-        help="Permit localhost/private miner URLs (local testing only)",
+        help="Permit localhost/private miner URLs (local development/testing only; default False)",
     )
     args = parser.parse_args()
 
@@ -106,7 +114,8 @@ def main() -> None:
 
     print(
         f"[FireSpread] Running live Australia cycle (network={cfg['network']}, netuid={netuid}, "
-        f"submit={args.submit}, remote_miners={len(validator.remote_endpoints)})...",
+        f"submit={args.submit}, discover_axons={args.discover_axons}, "
+        f"remote_miners={len(validator.remote_endpoints)}, state={args.state_file})...",
         flush=True,
     )
     payload = validator.run_live_cycle(

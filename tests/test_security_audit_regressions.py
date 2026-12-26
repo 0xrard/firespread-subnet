@@ -72,6 +72,7 @@ def test_b01_receipt_store_rejects_post_deadline_oracle_and_settles_live_once(tm
     # Positive control: honest miner submits BEFORE horizon ends (T0 + 1 min)
     honest = IsotropicDiffusionMiner(3, "hk_honest")
     fc_honest = honest.forecast(ch)
+    fc_honest.submitted_at_utc = (t0 + timedelta(minutes=1)).isoformat()
     fc_honest.challenge_hash = ch.compute_challenge_hash()
     ok_h, reason_h, _ = store.record_receipt(ch, fc_honest, received_at_utc=t0 + timedelta(minutes=1))
     assert ok_h is True, reason_h
@@ -301,9 +302,11 @@ def test_a3_a4_noisy_sybil_cluster_capped_and_arrival_ordering_respected():
         baseline_vector=base,
     )
     assert res[0] == (1.0, False, False)
-    assert res[1] == (0.0, False, True)
+    # Round 2 A4: soft arrival penalty (never hard-zero for 250ms network RTT)
+    assert 0.0 < res[1][0] < 0.30
+    assert res[1][2] is True
 
-    # Honest remote miner arriving 80ms later (realistic RTT < 200ms) is NOT hard-zeroed as delayed copycat
+    # Honest remote miner arriving 80ms later (realistic RTT < 200ms) is NOT flagged as delayed copycat
     res_rtt = compute_anti_copy_multipliers(
         [v_ml, v_ml.copy()],
         latencies_ms=[5.0, 85.0],
@@ -341,7 +344,7 @@ def test_a5_b08_b13_consensus_hardening_and_grid_validation():
     hr_med = sum(1 for row in cons_med for v in row if v >= 0.18)
     assert hr_med < 40  # Immune to all-ones attacker!
 
-    # 3. Absent decay & newcomer ramp (newcomer cannot jump above incumbent in 1 round)
+    # 3. Absent decay & newcomer probation (newcomer cannot jump above incumbent in 1 round)
     counts = {1: 10, 3: 10}
     prior = {1: 0.25, 3: 0.25}
     _, updated = settle_round(
@@ -349,19 +352,22 @@ def test_a5_b08_b13_consensus_hardening_and_grid_validation():
         prior_ema_scores=prior, miner_round_counts=counts, expected_uids=[1, 2, 3],
     )
     assert updated[3] < prior[3]  # Absent miner UID 3 decayed!
-    assert updated[2] < updated[1]  # Newcomer UID 2 ramped gently from 0, cannot hijack incumbent!
+    assert updated[2] < updated[1]  # Newcomer UID 2 in probation, cannot hijack incumbent!
 
-    # 4. B-08: NaN grid in settle_round does not crash or poison EMA; duplicate UID raises ValueError
+    # 4. B-08 + §2.11: NaN grid gets 0.0 score AND 0.0 round weight even with prior EMA; duplicate UID handled per-miner
     bad_grid = [[float("nan")] * GRID_SIZE for _ in range(GRID_SIZE)]
     f_nan = MinerForecast(88, "hk_nan", "NaNMiner", "Bad", ch.round_id, bad_grid, 5.0, ch.t0_utc, commitment_hash="x")
-    s_nan, ema_nan = settle_round(ch, [f_ml, f_nan], g1, "2026-12-24T18:00:00+00:00", {})
+    s_nan, ema_nan = settle_round(ch, [f_ml, f_nan], g1, "2026-12-24T18:00:00+00:00", {1: 0.25, 88: 0.25})
     by_uid = {s.uid: s for s in s_nan.miner_scores}
     assert by_uid[88].final_round_score == 0.0
-    assert ema_nan[88] == 0.0
+    assert by_uid[88].normalized_weight == 0.0  # §2.11: invalid grid NEVER keeps round weight!
+    assert ema_nan[88] < 0.25
     json.dumps(s_nan.to_dict(), allow_nan=False)  # Strict valid JSON!
 
-    with pytest.raises(ValueError, match="Duplicate UID"):
-        settle_round(ch, [f_ml, f_ml], g1, "2026-12-24T18:00:00+00:00", {})
+    # Duplicate UID drops only duplicate entry and settles remaining honest miners cleanly
+    s_dup, _ = settle_round(ch, [f_ml, f_ml, f_honest], g1, "2026-12-24T18:00:00+00:00", {})
+    assert len(s_dup.miner_scores) == 2
+    assert {s.uid for s in s_dup.miner_scores} == {1, 2}
 
     # 5. B-13: Agreement returns None (never fabricated 86.0) when < 2 weighted miners
     assert compute_miner_agreement([f_ml], {1: 1.0}, cons_cold) is None
@@ -471,3 +477,411 @@ def test_b09_b10_t1_cloud_overcast_and_storage_json_safety(tmp_path: Path):
     st = FireSpreadStorage(snapshot_paths=[tmp_path / "snap.json"])
     with pytest.raises(ValueError):
         st.write_snapshot({"bad": float("nan")})
+
+
+# ===========================================================================
+# ROUND 2 AUDIT REGRESSION SUITE (§2.1 – §2.11 & §3 #15)
+# ===========================================================================
+def test_r2_a3_cliff_free_sybil_sweeps_and_low_honest_false_positive():
+    """§2.1 A3: Continuous cliff-free anti-Sybil across a=0.02..0.06, sign_0.03, clim_0.02 + honest FP check."""
+    rng = np.random.default_rng(42)
+    ch, _ = _make_synthetic_challenge_and_truth(seed=11)
+    roi = compute_burnable_roi_mask(ch.fire_grid_t0, ch.elevation_grid)
+    base = compute_climatology_baseline(ch.fire_grid_t0, ch.elevation_grid)[roi]
+    iso = IsotropicDiffusionMiner(3, "hk_iso")
+    phys = WindSlopePhysicsMiner(2, "hk_phys")
+    ml = CalibratedSpatioMLMiner(1, "hk_ml")
+    v_iso = np.asarray(iso.predict_grid(ch), dtype=float)[roi]
+
+    # Sweep uniform noise a in {0.02, 0.03, 0.04, 0.06} for k=4 and k=8 — NEVER jumps to k!
+    for a in (0.02, 0.03, 0.04, 0.06):
+        c4 = [np.clip(v_iso + rng.uniform(-a, a, size=v_iso.shape), 0.0, 1.0) for _ in range(4)]
+        c8 = [np.clip(v_iso + rng.uniform(-a, a, size=v_iso.shape), 0.0, 1.0) for _ in range(8)]
+        m4 = compute_anti_copy_multipliers(c4, [50.0 + i for i in range(4)], baseline_vector=base)
+        m8 = compute_anti_copy_multipliers(c8, [50.0 + i for i in range(8)], baseline_vector=base)
+        tot4 = sum(x[0] for x in m4)
+        tot8 = sum(x[0] for x in m8)
+        assert tot4 < 1.5, f"a={a} k=4 jumped to {tot4}"
+        assert tot8 < 1.5, f"a={a} k=8 jumped to {tot8}"
+
+    # Sign-pattern a=0.03 & climatology clone a=0.02
+    sign4 = [np.clip(v_iso + rng.choice([-0.03, 0.03], size=v_iso.shape), 0.0, 1.0) for _ in range(4)]
+    clim4 = [np.clip(base + rng.uniform(-0.02, 0.02, size=base.shape), 0.0, 1.0) for _ in range(4)]
+    assert sum(x[0] for x in compute_anti_copy_multipliers(sign4, [50.0 + i for i in range(4)], baseline_vector=base)) < 1.5
+    assert sum(x[0] for x in compute_anti_copy_multipliers(clim4, [50.0 + i for i in range(4)], baseline_vector=base)) < 1.2
+
+    # Positive control: independent ML + Physics + Isotropic keep high multiplier (no false hard-0!)
+    v_ml = np.asarray(ml.predict_grid(ch), dtype=float)[roi]
+    v_ph = np.asarray(phys.predict_grid(ch), dtype=float)[roi]
+    honest_m = compute_anti_copy_multipliers([v_ml, v_ph, v_iso], [50.0, 60.0, 70.0], baseline_vector=base)
+    assert honest_m[0][0] > 0.70  # EmberML
+    assert honest_m[1][0] > 0.70  # RothermelWind physics
+
+
+def test_r2_b01_forged_receipt_sig_bootstrap_weight_zero_and_post_deadline_consensus(tmp_path: Path):
+    """§2.2 B-01: Forged/backdated receipt sig rejected; historical bootstrap weight=0; post-deadline excluded from consensus."""
+    from firespread.network import sign_forecast_commitment
+
+    kp_m = Keypair.create_from_uri("//R2/B01/Miner")
+    kp_val = Keypair.create_from_uri("//R2/B01/Val")
+    t0 = datetime(2026, 12, 25, 0, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(hours=10)
+    ch, g1 = _make_synthetic_challenge_and_truth(seed=501)
+    ch.round_id = generate_round_id(ch.cluster_id, t0, prefix="LIVE-")
+    ch.t0_utc = t0.isoformat()
+    ch.horizon_hours = 10.0
+    ch.deadline_utc = (t0 + timedelta(hours=9, minutes=30)).isoformat()
+    ch.validator_hotkey = kp_val.ss58_address
+
+    store = ValidatorReceiptStore(state_path=tmp_path / "state.json")
+    phys = WindSlopePhysicsMiner(2, kp_m.ss58_address)
+
+    # 1. Forged remote signature rejected at BOTH record_receipt and load/settle
+    fc_bad = phys.forecast(ch)
+    fc_bad.source = "remote"
+    fc_bad.submitted_at_utc = (t0 + timedelta(minutes=2)).isoformat()
+    fc_bad.challenge_hash = ch.compute_challenge_hash()
+    fc_bad.signature = "deadbeef" * 16
+    ok_bad, reason_bad, _ = store.record_receipt(ch, fc_bad, received_at_utc=t0 + timedelta(minutes=2))
+    assert ok_bad is False and reason_bad == "invalid_receipt_signature"
+
+    # 2. Backdated submitted_at_utc (< t0 - 10m) rejected even with valid signature
+    fc_back = phys.forecast(ch)
+    fc_back.source = "remote"
+    fc_back.submitted_at_utc = (t0 - timedelta(hours=2)).isoformat()
+    fc_back.challenge_hash = ch.compute_challenge_hash()
+    fc_back.signature = sign_forecast_commitment(
+        kp_m, ch.round_id, fc_back.uid, fc_back.commitment_hash, fc_back.submitted_at_utc,
+        challenge_hash=fc_back.challenge_hash, netuid=ch.netuid, validator_hotkey=ch.validator_hotkey,
+        nonce=ch.nonce, deadline_utc=ch.deadline_utc,
+    )
+    ok_back, reason_back, _ = store.record_receipt(ch, fc_back, received_at_utc=t0 + timedelta(minutes=2))
+    assert ok_back is False and reason_back == "submitted_backdated_before_t0"
+
+    # 3. Positive control: valid signed pre-deadline receipt accepted and settles once
+    fc_ok = phys.forecast(ch)
+    fc_ok.source = "remote"
+    fc_ok.submitted_at_utc = (t0 + timedelta(minutes=2)).isoformat()
+    fc_ok.challenge_hash = ch.compute_challenge_hash()
+    fc_ok.signature = sign_forecast_commitment(
+        kp_m, ch.round_id, fc_ok.uid, fc_ok.commitment_hash, fc_ok.submitted_at_utc,
+        challenge_hash=fc_ok.challenge_hash, netuid=ch.netuid, validator_hotkey=ch.validator_hotkey,
+        nonce=ch.nonce, deadline_utc=ch.deadline_utc,
+    )
+    ok_good, reason_good, _ = store.record_receipt(ch, fc_ok, received_at_utc=t0 + timedelta(minutes=2))
+    assert ok_good is True, reason_good
+
+    # Re-load from disk and verify signature check passes cleanly
+    store2 = ValidatorReceiptStore(state_path=tmp_path / "state.json")
+    pending = store2.get_pending_challenges_with_receipts()
+    assert len(pending) == 1
+    valid_fcs = store2.receipts_to_forecasts(pending[0][1], t1, challenge=pending[0][0])
+    assert len(valid_fcs) == 1 and valid_fcs[0].uid == 2
+
+    # 4. Historical bootstrap (reward_enabled=False) NEVER awards weight or pollutes live EMA
+    oracle_fc = MinerForecast(
+        99, "hk_oracle", "LocalOracle", "Oracle", ch.round_id,
+        [[float(v) for v in row] for row in g1], 1.0, ch.t0_utc,
+    )
+    s_boot, ema_boot = settle_round(
+        ch, [oracle_fc], g1, t1.isoformat(), prior_ema_scores={},
+        settlement_mode="historical_bootstrap", reward_enabled=False,
+    )
+    assert s_boot.settlement_mode == "historical_bootstrap"
+    assert s_boot.miner_scores[0].final_round_score == 0.0
+    assert s_boot.miner_scores[0].normalized_weight == 0.0
+    assert ema_boot == {}
+
+
+def test_r2_b02_missing_source_marker_and_uid0_excluded_from_discovery():
+    """§2.3 B-02: UID 0 excluded from discovery; absent registered UID emitted with source='missing'."""
+    cc = BittensorChainClient(network="test", netuid=781)
+    cc.get_metagraph_summary = lambda netuid=None: [  # type: ignore[method-assign]
+        {"uid": 0, "hotkey": "hk_val0", "axon_ip": "8.8.8.8", "axon_port": 8090, "validator_permit": True},
+        {"uid": 5, "hotkey": "hk_ext5", "axon_ip": "1.1.1.1", "axon_port": 8095, "validator_permit": False},
+    ]
+    eps = cc.discover_axon_endpoints()
+    assert 0 not in eps
+    assert eps == {5: "http://1.1.1.1:8095"}
+
+    val = FireSpreadValidator(miners=[], chain_client=cc, discover_metagraph_miners=True)
+    assert 0 not in val.remote_endpoints
+    assert 5 in val.remote_endpoints
+
+    # Settlement emits explicit source='missing' with normalized_weight=0.0 for non-responding UID 5
+    ch, g1 = _make_synthetic_challenge_and_truth(seed=502)
+    f_ml = CalibratedSpatioMLMiner(1, "hk_ml").forecast(ch)
+    s, _ = settle_round(
+        ch, [f_ml], g1, "2026-12-24T18:00:00+00:00",
+        prior_ema_scores={1: 0.2, 5: 0.2},
+        expected_uids=[1, 5],
+        expected_miner_meta={1: ("hk_ml", "EmberML", "ML"), 5: ("hk_ext5", "Miner-5", "External")},
+    )
+    by_uid = {m.uid: m for m in s.miner_scores}
+    assert 5 in by_uid
+    assert by_uid[5].source == "missing"
+    assert by_uid[5].final_round_score == 0.0
+    assert by_uid[5].normalized_weight == 0.0
+
+
+def test_r2_a1_four_bin_distance_table_fails_gate_and_honest_passes():
+    """§2.4 A1: Distance-binned table without weather fails +1% gate vs walk-forward 4-bin climatology."""
+    snap_path = Path(__file__).resolve().parent.parent / "web" / "public" / "data" / "firespread_snapshot.json"
+    snap = json.loads(snap_path.read_text(encoding="utf-8"))
+    vrs = sorted([r for r in snap["verified_rounds"] if not r.get("voided")], key=lambda x: x["t0_utc"])
+
+    from firespread.scoring import compute_distance_grid, fit_climatology_rates
+
+    past_t0, past_gt = [], []
+    dt_gain, c2_gain, unif_gain, base_sum = 0.0, 0.0, 0.0, 0.0
+    for r in vrs:
+        g0 = r["fire_grid_t0"]
+        g1 = r["ground_truth_grid_t1"]
+        rates = fit_climatology_rates(past_t0, past_gt) if len(past_t0) >= 3 else None
+        roi = compute_burnable_roi_mask(g0)
+        y = np.asarray(g1, dtype=float)[roi]
+        base = compute_climatology_baseline(g0, distance_rates=rates)[roi]
+        d = compute_distance_grid(g0)[roi]
+        _, _, bp = brier_and_logloss(base, y)
+        base_sum += max(bp, 0.05)
+
+        dt = np.where(d <= 1e-9, 0.35, np.where(d <= 1.5, 0.14, np.where(d <= 3.0, 0.04, 0.012)))
+        c2 = np.where(d <= 1e-9, 0.30, 0.04)
+        unif = np.full_like(y, 0.02)
+        dt_gain += bp - brier_and_logloss(dt, y)[2]
+        c2_gain += bp - brier_and_logloss(c2, y)[2]
+        unif_gain += bp - brier_and_logloss(unif, y)[2]
+        past_t0.append(g0)
+        past_gt.append(g1)
+
+    assert dt_gain / base_sum < 0.01, f"Distance table without weather passed gate: {dt_gain/base_sum:+.4f}"
+    assert c2_gain / base_sum < 0.0
+    assert unif_gain / base_sum < 0.0
+
+
+def test_r2_a2_probation_stops_id_reset_and_collapse_stops_reputation_banking():
+    """§2.5 A2: Fresh UID probation (4 rounds) stops identity-reset farming; collapse cut stops uniform banking."""
+    ch, g1 = _make_synthetic_challenge_and_truth(seed=505)
+    phys = WindSlopePhysicsMiner(2, "hk_phys")
+    counts: dict[int, int] = {}
+    pooled: dict[int, dict[str, float]] = {}
+    ema: dict[int, float] = {}
+
+    # 1. Identity-reset farming: a fresh UID gets 0.0 during probation rounds 1..3
+    for r_idx in range(3):
+        fresh_uid = 50 + r_idx
+        f_fresh = phys.forecast(ch)
+        f_fresh.uid = fresh_uid
+        s_fr, ema = settle_round(ch, [f_fresh], g1, "2026-12-24T18:00:00+00:00", ema, pooled_stats=pooled, miner_round_counts=counts)
+        assert s_fr.miner_scores[0].final_round_score == 0.0
+        assert ema[fresh_uid] == 0.0
+
+    # 2. Positive control: honest UID 2 earns weight after completing 4-round probation
+    for seed in range(600, 608):
+        ch_s, g1_s = _make_synthetic_challenge_and_truth(seed=seed)
+        _, ema = settle_round(ch_s, [phys.forecast(ch_s)], g1_s, "2026-12-24T18:00:00+00:00", ema, pooled_stats=pooled, miner_round_counts=counts)
+    assert ema[2] > 0.02
+
+    # 3. Reputation banking: UID 2 switches to uniform 0.02 -> immediately cut to 0.0!
+    f_unif = MinerForecast(
+        2, "hk_phys", "Banker", "Switch", ch.round_id,
+        [[0.02] * GRID_SIZE for _ in range(GRID_SIZE)], 15.0, ch.t0_utc,
+    )
+    s_bank, ema_after = settle_round(ch, [f_unif], g1, "2026-12-24T18:00:00+00:00", ema, pooled_stats=pooled, miner_round_counts=counts)
+    assert s_bank.miner_scores[0].final_round_score == 0.0
+    assert ema_after[2] < 0.005  # Reputation banking crushed!
+
+
+def test_r2_a5_non_lifting_2miner_cap_single_clip_and_3sybil_median():
+    """§2.6 A5: 2-miner w_atk=0.01 never lifted to 0.50; single all-ones clipped <=0.92; 3 Sybils fail median."""
+    ch, _ = _make_synthetic_challenge_and_truth(seed=506)
+    f_ph = WindSlopePhysicsMiner(2, "hk_phys").forecast(ch)
+    f_ml = CalibratedSpatioMLMiner(1, "hk_ml").forecast(ch)
+    f_ones = MinerForecast(
+        99, "hk_atk", "AllOnes", "Adv", ch.round_id,
+        [[1.0] * GRID_SIZE for _ in range(GRID_SIZE)], 10.0, ch.t0_utc,
+    )
+
+    # 1. 2-miner w_atk=0.01 must NOT lift attacker to 0.50 -> high_risk stays low (NOT 441!)
+    c2 = build_consensus_grid([f_ph, f_ones], {2: 0.99, 99: 0.01}, fire_grid_t0=ch.fire_grid_t0, elevation_grid=ch.elevation_grid)
+    hr2 = sum(1 for row in c2 for v in row if v >= 0.18)
+    assert hr2 < 30, f"2-miner cap lifted attacker: hr={hr2}"
+
+    # 2. Single-miner all-ones is clipped to <= 0.92
+    c1 = build_consensus_grid([f_ones], {99: 1.0}, fire_grid_t0=ch.fire_grid_t0, elevation_grid=ch.elevation_grid)
+    assert max(v for row in c1 for v in row) <= 0.92 + 1e-6
+
+    # 3. 3 identical all-ones Sybils cannot hijack weighted median against 2 honest miners
+    sybs = [
+        MinerForecast(90 + k, f"hk_s{k}", f"Syb{k}", "Adv", ch.round_id, [[1.0] * GRID_SIZE for _ in range(GRID_SIZE)], 10.0, ch.t0_utc)
+        for k in range(3)
+    ]
+    c_syb = build_consensus_grid(
+        [f_ml, f_ph, *sybs],
+        {1: 0.20, 2: 0.20, 90: 0.20, 91: 0.20, 92: 0.20},
+        fire_grid_t0=ch.fire_grid_t0,
+        elevation_grid=ch.elevation_grid,
+    )
+    hr_syb = sum(1 for row in c_syb for v in row if v >= 0.18)
+    assert hr_syb < 40, f"3 Sybil all-ones hijacked median: hr={hr_syb}"
+
+
+def test_r2_a4_delayed_identical_model_not_hard_zero():
+    """§2.7 A4: Identical model delayed 250ms / 1000ms gets soft cluster share (NOT hard-0)."""
+    ch, _ = _make_synthetic_challenge_and_truth(seed=507)
+    roi = compute_burnable_roi_mask(ch.fire_grid_t0, ch.elevation_grid)
+    base = compute_climatology_baseline(ch.fire_grid_t0, ch.elevation_grid)[roi]
+    v = np.asarray(WindSlopePhysicsMiner(2, "hk_phys").predict_grid(ch), dtype=float)[roi]
+
+    m250 = compute_anti_copy_multipliers([v, v.copy()], [5.0, 255.0], baseline_vector=base, arrival_times_ms=[5.0, 255.0])
+    m1000 = compute_anti_copy_multipliers([v, v.copy()], [5.0, 1005.0], baseline_vector=base, arrival_times_ms=[5.0, 1005.0])
+    assert m250[0][0] == 1.0 and 0.0 < m250[1][0] < 0.30 and m250[1][2] is True
+    assert m1000[0][0] == 1.0 and 0.0 < m1000[1][0] < m250[1][0] and m1000[1][2] is True
+
+
+def test_r2_b03_fail_closed_allowlist_and_canonical_int_float_hash():
+    """§2.8 B-03: allowed_validators=None/empty fail-closed (401); int 37 == float 37.0 challenge hash."""
+    from dataclasses import replace as dc_replace
+
+    ch, _ = _make_synthetic_challenge_and_truth(seed=508)
+    kp_m = Keypair.create_from_uri("//R2/B03/Miner")
+    kp_val = Keypair.create_from_uri("//R2/B03/Val")
+    kp_rand = Keypair.create_from_uri("//R2/B03/Rand")
+    miner = WindSlopePhysicsMiner(2, kp_m.ss58_address)
+
+    # 1. allowed_validators=None is FAIL-CLOSED (401 even for signed request!)
+    app_none = create_miner_app(miner=miner, signing_keypair=kp_m, require_validator_sig=True, allowed_validators=None)
+    ch_rand = dc_replace(ch, validator_hotkey=kp_rand.ss58_address)
+    hdrs_rand = sign_validator_request(
+        kp_rand, ch_rand.round_id, challenge_hash=ch_rand.compute_challenge_hash(),
+        target_uid=2, target_hotkey=kp_m.ss58_address,
+    )
+    with TestClient(app_none) as tc:
+        r_none = tc.post("/v1/forecast", json=ch_rand.to_dict(), headers=hdrs_rand)
+        assert r_none.status_code == 401
+        assert "not configured" in r_none.json()["detail"]
+
+    # 2. Canonical numeric hash: int 37 vs float 37.0 yield identical hash AND 200 for authorized validator
+    ch_int = dc_replace(ch, validator_hotkey=kp_val.ss58_address, weather=dc_replace(ch.weather, temp_c=37))  # type: ignore[arg-type]
+    ch_flt = dc_replace(ch, validator_hotkey=kp_val.ss58_address, weather=dc_replace(ch.weather, temp_c=37.0))
+    assert ch_int.compute_challenge_hash() == ch_flt.compute_challenge_hash()
+
+    app_ok = create_miner_app(miner=miner, signing_keypair=kp_m, require_validator_sig=True, allowed_validators={kp_val.ss58_address})
+    hdrs_val = sign_validator_request(
+        kp_val, ch_int.round_id, challenge_hash=ch_int.compute_challenge_hash(),
+        target_uid=2, target_hotkey=kp_m.ss58_address,
+    )
+    with TestClient(app_ok) as tc:
+        r_int = tc.post("/v1/forecast", json=ch_int.to_dict(), headers=hdrs_val)
+        assert r_int.status_code == 200
+
+
+def test_r2_b06_streaming_chunked_body_aborted_early_and_empty_elev_422():
+    """§2.9 B-06: Oversized chunked body without Content-Length aborted mid-stream; elevation_grid=[] -> 422."""
+    import asyncio
+    from firespread.miner_server import StreamingBodyLimitMiddleware
+
+    ch, _ = _make_synthetic_challenge_and_truth(seed=509)
+    kp_m = Keypair.create_from_uri("//R2/B06/Miner")
+    kp_val = Keypair.create_from_uri("//R2/B06/Val")
+    miner = WindSlopePhysicsMiner(2, kp_m.ss58_address)
+    app = create_miner_app(miner=miner, signing_keypair=kp_m, require_validator_sig=True, allowed_validators={kp_val.ss58_address})
+
+    # 1. Pure ASGI streaming test: 3 MB chunked stream (no Content-Length) must stop reading well before 3 MB!
+    chunks_yielded = 0
+    bytes_yielded = 0
+    chunk_size = 64 * 1024
+    total_chunks = 48  # 3.0 MB total
+
+    async def fake_receive():
+        nonlocal chunks_yielded, bytes_yielded
+        if chunks_yielded < total_chunks:
+            chunks_yielded += 1
+            bytes_yielded += chunk_size
+            return {"type": "http.request", "body": b"a" * chunk_size, "more_body": chunks_yielded < total_chunks}
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    sent: list[dict] = []
+
+    async def fake_send(msg):
+        sent.append(msg)
+
+    async def dummy_downstream(scope, receive, send):
+        while True:
+            m = await receive()
+            if not m.get("more_body", False):
+                break
+
+    mw = StreamingBodyLimitMiddleware(dummy_downstream, max_body_bytes=256 * 1024)
+    asyncio.run(mw({"type": "http", "headers": []}, fake_receive, fake_send))
+    assert sent[0]["status"] == 413
+    assert bytes_yielded <= 256 * 1024 + chunk_size  # Aborted mid-stream, NEVER read all 3 MB!
+
+    # 2. elevation_grid=[] returns explicit HTTP 422
+    bad_payload = ch.to_dict()
+    bad_payload["elevation_grid"] = []
+    with TestClient(app) as tc:
+        assert tc.post("/v1/forecast", json=bad_payload).status_code == 422
+
+
+def test_r2_b07_dns_rebinding_rejected_and_invalid_port_no_crash():
+    """§2.10 B-07: Dotted hostname resolving to private IP rejected; port 99999 returns False without ValueError."""
+    assert validate_http_endpoint("http://8.8.8.8:99999", allow_private=False) is False
+    assert validate_http_endpoint("http://8.8.8.8:0", allow_private=False) is False
+    # DNS rebinding: hostname resolves to private/metadata IP -> rejected
+    assert validate_http_endpoint(
+        "http://rebind.evil.example:8091",
+        allow_private=False,
+        resolver=lambda h, p: ["169.254.169.254"],
+    ) is False
+    assert validate_http_endpoint(
+        "http://dual.evil.example:8091",
+        allow_private=False,
+        resolver=lambda h, p: ["8.8.8.8", "10.0.0.5"],  # Mixed public+private -> rejected!
+    ) is False
+    # Positive control: hostname resolving strictly to public IP -> accepted
+    assert validate_http_endpoint(
+        "http://miner.public.example:8091",
+        allow_private=False,
+        resolver=lambda h, p: ["8.8.8.8"],
+    ) is True
+    # Dev flag allow_private=True still permits localhost
+    assert validate_http_endpoint("http://127.0.0.1:8091", allow_private=True) is True
+
+
+def test_r2_zero_lookahead_live_refit_and_post_deadline_live_consensus(tmp_path: Path):
+    """§2.2 #2 + §3 #15: Post-deadline live forecast excluded from consensus; live refit strictly T1 <= live T0."""
+    t0 = datetime(2026, 12, 25, 0, 0, tzinfo=timezone.utc)
+    ch_live, _ = _make_synthetic_challenge_and_truth(seed=510)
+    ch_live.round_id = generate_round_id(ch_live.cluster_id, t0, prefix="LIVE-")
+    ch_live.t0_utc = t0.isoformat()
+    ch_live.horizon_hours = 12.0
+    ch_live.deadline_utc = (t0 + timedelta(hours=11, minutes=30)).isoformat()
+
+    store = ValidatorReceiptStore(state_path=tmp_path / "state.json")
+    f_late = MinerForecast(
+        99, "hk_late", "LateOnes", "Adv", ch_live.round_id,
+        [[1.0] * GRID_SIZE for _ in range(GRID_SIZE)], 10.0,
+        submitted_at_utc=(t0 + timedelta(hours=11, minutes=45)).isoformat(),
+    )
+    ok_late, _, _ = store.record_receipt(ch_live, f_late, received_at_utc=t0 + timedelta(hours=11, minutes=45))
+    assert ok_late is False
+
+    # Because only accepted_fcs enter build_consensus_grid, consensus falls back to climatology (NOT 441/441!)
+    accepted_fcs = [f_late] if ok_late else []
+    cons = build_consensus_grid(
+        accepted_fcs, {99: 1.0}, fire_grid_t0=ch_live.fire_grid_t0, elevation_grid=ch_live.elevation_grid
+    )
+    hr = sum(1 for row in cons for v in row if v >= 0.18)
+    assert hr <= 15
+
+    # §3 #15: Zero-lookahead filter excludes any past round whose T1 > live_t0
+    live_t0 = datetime(2026, 12, 25, 6, 0, tzinfo=timezone.utc)
+    past_items = [
+        (datetime(2026, 12, 25, 5, 0, tzinfo=timezone.utc), "eligible_before_t0"),
+        (datetime(2026, 12, 25, 10, 0, tzinfo=timezone.utc), "future_leak_after_t0"),
+    ]
+    eligible = [tag for pt1, tag in past_items if pt1 <= live_t0]
+    assert eligible == ["eligible_before_t0"]
+
+

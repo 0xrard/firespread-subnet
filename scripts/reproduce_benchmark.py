@@ -38,7 +38,7 @@ from firespread.scoring import (
 def main() -> None:
     snap_path = ROOT / "web" / "public" / "data" / "firespread_snapshot.json"
     snap = json.loads(snap_path.read_text(encoding="utf-8"))
-    rounds = list(reversed(snap["verified_rounds"]))  # Chronological order
+    rounds = sorted(snap["verified_rounds"], key=lambda x: x["t0_utc"])  # Strict chronological order
 
     miners = [
         CalibratedSpatioMLMiner(1, "hk_ml"),
@@ -98,16 +98,17 @@ def main() -> None:
 
         # Strict zero-lookahead fit: only rounds whose T1 <= current T0
         ch_t0_dt = datetime.fromisoformat(ch.t0_utc)
-        eligible_ch, eligible_gt = [], []
-        for pch, pgt in zip(past_ch, past_gt):
+        eligible_ch, eligible_gt, eligible_t0 = [], [], []
+        for pch, pgt, pt0g in zip(past_ch, past_gt, past_t0):
             pt1 = datetime.fromisoformat(pch.t0_utc) + timedelta(hours=pch.horizon_hours)
             if pt1 <= ch_t0_dt:
                 eligible_ch.append(pch)
                 eligible_gt.append(pgt)
+                eligible_t0.append(pt0g)
         if len(eligible_ch) >= 4:
             ml_miner.fit_from_history(eligible_ch, eligible_gt)
 
-        clim_rates = fit_climatology_rates(past_t0, past_gt) if len(past_t0) >= 3 else None
+        clim_rates = fit_climatology_rates(eligible_t0, eligible_gt) if len(eligible_t0) >= 3 else None
         fcs = [m.forecast(ch) for m in miners]
         settlement, ema = settle_round(
             ch,

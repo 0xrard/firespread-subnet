@@ -33,17 +33,21 @@ class WeatherContext:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "temp_c": round(self.temp_c, 2),
-            "rh_pct": round(self.rh_pct, 2),
-            "wind_speed_kmh": round(self.wind_speed_kmh, 2),
-            "wind_to_deg": round(self.wind_to_deg, 1),
-            "ux": round(self.ux, 3),
-            "uy": round(self.uy, 3),
-            "cloud_cover_pct": round(self.cloud_cover_pct, 1),
-            "precip_mm": round(self.precip_mm, 2),
-            "antecedent_rain_72h_mm": round(self.antecedent_rain_72h_mm, 2),
-            "cloud_data_status": self.cloud_data_status,
+            "temp_c": round(float(self.temp_c), 2),
+            "rh_pct": round(float(self.rh_pct), 2),
+            "wind_speed_kmh": round(float(self.wind_speed_kmh), 2),
+            "wind_to_deg": round(float(self.wind_to_deg), 1),
+            "ux": round(float(self.ux), 3),
+            "uy": round(float(self.uy), 3),
+            "cloud_cover_pct": round(float(self.cloud_cover_pct), 1),
+            "precip_mm": round(float(self.precip_mm), 2),
+            "antecedent_rain_72h_mm": round(float(self.antecedent_rain_72h_mm), 2),
+            "cloud_data_status": str(self.cloud_data_status),
         }
+
+
+def _canonical_matrix(mat: list[list[float]]) -> list[list[float]]:
+    return [[float(v) for v in row] for row in mat]
 
 
 @dataclass
@@ -86,26 +90,26 @@ class FireChallenge:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "round_id": self.round_id,
-            "cluster_id": self.cluster_id,
-            "region": self.region,
-            "location_name": self.location_name or self.region,
-            "center_lat": round(self.center_lat, 5),
-            "center_lon": round(self.center_lon, 5),
-            "t0_utc": self.t0_utc,
-            "horizon_hours": round(self.horizon_hours, 2),
-            "grid_size": self.grid_size,
-            "cell_size_km": self.cell_size_km,
-            "fire_grid_t0": self.fire_grid_t0,
-            "frp_grid_t0": self.frp_grid_t0,
-            "elevation_grid": self.elevation_grid,
+            "round_id": str(self.round_id),
+            "cluster_id": str(self.cluster_id),
+            "region": str(self.region),
+            "location_name": str(self.location_name or self.region),
+            "center_lat": round(float(self.center_lat), 5),
+            "center_lon": round(float(self.center_lon), 5),
+            "t0_utc": str(self.t0_utc),
+            "horizon_hours": round(float(self.horizon_hours), 2),
+            "grid_size": int(self.grid_size),
+            "cell_size_km": round(float(self.cell_size_km), 4),
+            "fire_grid_t0": _canonical_matrix(self.fire_grid_t0),
+            "frp_grid_t0": _canonical_matrix(self.frp_grid_t0),
+            "elevation_grid": _canonical_matrix(self.elevation_grid),
             "weather": self.weather.to_dict(),
-            "active_pixel_count": self.active_pixel_count,
-            "max_frp": round(self.max_frp, 2),
-            "nonce": self.nonce,
-            "deadline_utc": self.deadline_utc,
+            "active_pixel_count": int(self.active_pixel_count),
+            "max_frp": round(float(self.max_frp), 2),
+            "nonce": str(self.nonce),
+            "deadline_utc": str(self.deadline_utc),
             "netuid": int(self.netuid),
-            "validator_hotkey": self.validator_hotkey,
+            "validator_hotkey": str(self.validator_hotkey),
         }
 
     def compute_challenge_hash(self) -> str:

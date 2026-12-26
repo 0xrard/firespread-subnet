@@ -130,6 +130,66 @@ class SignedForecastResponse(BaseModel):
     signature: str
 
 
+class StreamingBodyLimitMiddleware:
+    """Pure ASGI middleware enforcing max_body_bytes DURING streaming (never buffers oversized chunked bodies, B-06)."""
+
+    def __init__(self, app: Any, max_body_bytes: int = MAX_PAYLOAD_BYTES) -> None:
+        self.app = app
+        self.max_body_bytes = int(max_body_bytes)
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        # Fast-reject declared Content-Length > max_body_bytes before reading any bytes
+        for k, v in scope.get("headers", []):
+            if k.lower() == b"content-length":
+                try:
+                    if int(v.decode("ascii")) > self.max_body_bytes:
+                        resp = JSONResponse(status_code=413, content={"detail": "Payload too large"})
+                        await resp(scope, receive, send)
+                        return
+                except ValueError:
+                    resp = JSONResponse(status_code=400, content={"detail": "Invalid Content-Length"})
+                    await resp(scope, receive, send)
+                    return
+
+        # Stream-read at most max_body_bytes before invoking FastAPI so chunked oversize
+        # payloads on ANY HTTP method are aborted immediately with HTTP 413 (never swallowed as 400/500).
+        chunks: list[bytes] = []
+        bytes_read = 0
+        while True:
+            message = await receive()
+            msg_type = message.get("type")
+            if msg_type == "http.disconnect":
+                return
+            if msg_type != "http.request":
+                break
+            chunk = message.get("body", b"")
+            if chunk:
+                bytes_read += len(chunk)
+                if bytes_read > self.max_body_bytes:
+                    resp = JSONResponse(status_code=413, content={"detail": "Payload too large"})
+                    await resp(scope, receive, send)
+                    return
+                chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+
+        full_body = b"".join(chunks)
+        sent_body = False
+
+        async def replay_receive() -> dict[str, Any]:
+            nonlocal sent_body
+            if not sent_body:
+                sent_body = True
+                return {"type": "http.request", "body": full_body, "more_body": False}
+            return {"type": "http.disconnect"}
+
+        await self.app(scope, replay_receive, send)
+
+
 def create_miner_app(
     miner: BaseFireMiner,
     signing_keypair: Keypair,
@@ -137,8 +197,17 @@ def create_miner_app(
     allowed_validators: set[str] | None = None,
     max_body_bytes: int = MAX_PAYLOAD_BYTES,
     rate_limit_per_min: int = 120,
+    allow_any_signed_validator: bool = False,
 ) -> FastAPI:
-    """Create a hardened FastAPI app serving cryptographically signed FireSpread forecasts."""
+    """Create a hardened FastAPI app serving cryptographically signed FireSpread forecasts.
+
+    Security defaults (B-03 + B-06):
+    - `require_validator_sig=True` and `allowed_validators` is FAIL-CLOSED: if `allowed_validators`
+      is None or empty (and `allow_any_signed_validator=False`), all requests receive HTTP 401.
+    - `StreamingBodyLimitMiddleware` enforces `max_body_bytes` mid-stream so chunked payloads are
+      terminated immediately without buffering megabytes in memory.
+    - `elevation_grid` must be a strict 21x21 finite matrix (empty `[]` returns HTTP 422).
+    """
     app = FastAPI(
         title=f"FireSpread Miner — {miner.miner_name}",
         version="0.2.0",
@@ -151,20 +220,7 @@ def create_miner_app(
     rate_buckets: dict[str, deque[float]] = defaultdict(deque)
 
     @app.middleware("http")
-    async def _guard_body_and_rate(request: Request, call_next: Any) -> Any:
-        # 1. Enforce strict body byte cap BEFORE FastAPI/Pydantic parses JSON (B-06)
-        cl = request.headers.get("content-length")
-        if cl is not None:
-            try:
-                if int(cl) > max_body_bytes:
-                    return JSONResponse(status_code=413, content={"detail": "Payload too large"})
-            except ValueError:
-                return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length"})
-
-        body = await request.body()
-        if len(body) > max_body_bytes:
-            return JSONResponse(status_code=413, content={"detail": "Payload too large"})
-
+    async def _guard_rate(request: Request, call_next: Any) -> Any:
         # 2. Per-client sliding-window rate limit on /v1/forecast
         if request.url.path == "/v1/forecast" and rate_limit_per_min > 0:
             client_key = request.headers.get("x-firespread-validator") or (
@@ -180,6 +236,9 @@ def create_miner_app(
 
         return await call_next(request)
 
+    # 1. Pure ASGI streaming body cap registered LAST so it runs OUTERMOST (Starlette LIFO) (B-06)
+    app.add_middleware(StreamingBodyLimitMiddleware, max_body_bytes=max_body_bytes)
+
     @app.get("/health")
     def health() -> dict[str, Any]:
         return {
@@ -190,6 +249,7 @@ def create_miner_app(
             "miner_name": miner.miner_name,
             "model_family": miner.model_family,
             "require_validator_sig": require_validator_sig,
+            "allowlist_configured": allowed_validators is not None and len(allowed_validators) > 0,
         }
 
     @app.post("/v1/forecast", response_model=SignedForecastResponse)
@@ -227,8 +287,15 @@ def create_miner_app(
         ch_hash = ch.compute_challenge_hash()
 
         if require_validator_sig:
-            if allowed_validators is not None and len(allowed_validators) == 0:
-                raise HTTPException(status_code=401, detail="Empty validator allowlist")
+            # B-03: Fail-closed allowlist distinguishing unconfigured (None) vs explicitly empty (set())
+            if not allow_any_signed_validator:
+                if allowed_validators is None:
+                    raise HTTPException(
+                        status_code=401,
+                        detail="Validator allowlist not configured (fail-closed; pass --allowed-validators or --allow-unsigned-dev)",
+                    )
+                if len(allowed_validators) == 0:
+                    raise HTTPException(status_code=401, detail="Validator allowlist is empty")
             if x_firespread_target_uid is not None:
                 try:
                     if int(x_firespread_target_uid) != int(miner.uid):
@@ -251,6 +318,7 @@ def create_miner_app(
                 target_hotkey=hotkey_ss58,
                 request_nonce=x_firespread_nonce or "",
                 seen_nonces=seen_nonces,
+                allow_any_signed_validator=allow_any_signed_validator,
             )
             if not ok:
                 raise HTTPException(status_code=401, detail="Invalid, replayed, or unauthorized validator signature")

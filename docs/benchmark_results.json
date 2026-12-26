@@ -2,41 +2,41 @@
   "source_artifact": "web/public/data/firespread_snapshot.json",
   "valid_rounds": 18,
   "voided_rounds": 0,
-  "climatology_baseline_avg_brier": 0.05841,
-  "climatology_baseline_avg_proper_loss": 0.16499,
+  "climatology_baseline_avg_brier": 0.0535,
+  "climatology_baseline_avg_proper_loss": 0.14111,
   "miners": [
+    {
+      "uid": 3,
+      "miner_name": "IsotropicKernel-Base",
+      "model_family": "Isotropic Multi-Source Gaussian Diffusion (No Wind/DEM)",
+      "rounds": 18,
+      "avg_brier": 0.05165,
+      "avg_log_loss": 0.18303,
+      "avg_proper_loss": 0.13661,
+      "pooled_skill_vs_climatology": 0.0318,
+      "normalized_weight": 0.1788
+    },
     {
       "uid": 1,
       "miner_name": "EmberML-WindSlope",
       "model_family": "Calibrated HistGBM (Diurnal + Wind + 90m DEM + Fuel Moisture)",
       "rounds": 18,
-      "avg_brier": 0.05368,
-      "avg_log_loss": 0.19187,
-      "avg_proper_loss": 0.14293,
-      "pooled_skill_vs_climatology": 0.1335,
-      "normalized_weight": 0.4073
-    },
-    {
-      "uid": 3,
-      "miner_name": "IsotropicKernel-Base",
-      "model_family": "Isotropic Radial Diffusion (No Wind/DEM)",
-      "rounds": 18,
-      "avg_brier": 0.05659,
-      "avg_log_loss": 0.19948,
-      "avg_proper_loss": 0.14907,
-      "pooled_skill_vs_climatology": 0.0964,
-      "normalized_weight": 0.3674
+      "avg_brier": 0.05263,
+      "avg_log_loss": 0.18653,
+      "avg_proper_loss": 0.13922,
+      "pooled_skill_vs_climatology": 0.0134,
+      "normalized_weight": 0.7884
     },
     {
       "uid": 2,
       "miner_name": "RothermelWind-CA",
       "model_family": "Rothermel-Inspired Wind & Terrain Advection",
       "rounds": 18,
-      "avg_brier": 0.05705,
-      "avg_log_loss": 0.20679,
-      "avg_proper_loss": 0.15356,
-      "pooled_skill_vs_climatology": 0.0692,
-      "normalized_weight": 0.2253
+      "avg_brier": 0.05286,
+      "avg_log_loss": 0.18977,
+      "avg_proper_loss": 0.14123,
+      "pooled_skill_vs_climatology": -0.0008,
+      "normalized_weight": 0.0328
     },
     {
       "uid": 4,
@@ -46,7 +46,7 @@
       "avg_brier": 0.08038,
       "avg_log_loss": 0.74055,
       "avg_proper_loss": 0.47558,
-      "pooled_skill_vs_climatology": -1.88,
+      "pooled_skill_vs_climatology": -2.3626,
       "normalized_weight": 0.0
     }
   ]

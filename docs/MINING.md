@@ -1,15 +1,15 @@
 # Mining on FireSpread (Bittensor Testnet NetUID 781)
 
-FireSpread is a Bittensor wildfire forecasting subnet where miners produce **6–12 hour wildfire spread probability grids** (`21×21` cells at `1 km` resolution) and are scored automatically against real **NASA FIRMS VIIRS (NOAA-20 & NOAA-21)** satellite overpasses.
+FireSpread is a Bittensor wildfire forecasting subnet where miners produce **6–12 hour target wildfire spread probability grids** (`21×21` cells at `1 km` resolution) and are scored automatically against real **NASA FIRMS VIIRS (NOAA-20 & NOAA-21)** polar satellite overpasses (5–16 hour actual overpass matching window).
 
-*(Stage note: NetUID `781` currently runs 4 solo reference miners `UIDs 1–4`. Dynamic metagraph discovery `--discover-axons` for external miners `UID >= 5` and two-way `sr25519` authentication are implemented and tested; external testnet onboarding is open.)*
+*(Stage note: NetUID `781` currently runs 4 solo reference miners `UIDs 1–4`. Dynamic metagraph discovery `--discover-axons` — enabled by default in `run_live_cycle.py` and the scheduled CI sync, excluding validator UID `0` — plus fail-closed two-way `sr25519` authentication are implemented and tested; external testnet onboarding is open.)*
 
 ---
 
 ## 1. Architecture Overview
 
 ```text
-NASA FIRMS VIIRS (NOAA-20/21) + Open-Meteo Weather + Copernicus 90m DEM
+NASA FIRMS VIIRS (NOAA-20/21) + Open-Meteo Weather + Copernicus 90m DEM (<=5.5 km)
                                │
                                ▼
                  ┌───────────────────────────┐
@@ -26,12 +26,12 @@ NASA FIRMS VIIRS (NOAA-20/21) + Open-Meteo Weather + Copernicus 90m DEM
             │ Signed 21×21 prob_grid + challenge_hash + SHA-256 commit + sr25519 sig
             └──────────────────┼──────────────────┘
                                ▼
-      ValidatorReceiptStore (pre-outcome receipt persisted BEFORE t0 + horizon - 30m)
+      ValidatorReceiptStore (signed pre-outcome receipt persisted BEFORE t0 + horizon - 30m)
                                ▼
-      Next NASA VIIRS Satellite Overpass (5–16h later = Ground Truth)
+      Next NASA VIIRS Satellite Overpass (5–16h matching window = Ground Truth)
                                ▼
        Linear Pooled Strictly Proper Scoring (0.6 Brier + 0.4 LogLoss/ln2)
-       vs Calibrated Climatology Baseline + Residual-Kernel Cluster Anti-Sybil
+       vs 4-Bin Walk-Forward Climatology + Continuous 1/N_eff^2 Anti-Sybil
                                ▼
            Bittensor Yuma Consensus (CommitWeights / SetWeights)
 ```
@@ -45,14 +45,17 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# Terminal 1: Start a local dev miner (default binds 127.0.0.1; use --allow-unsigned-dev ONLY for local dev)
+# Terminal 1: Start a local dev miner
+# - Default binds 127.0.0.1 and enforces fail-closed validator sr25519 auth.
+# - For local dev, pass EITHER --allowed-validators <VALIDATOR_SS58> OR --allow-unsigned-dev.
 python scripts/run_miner.py --model physics --port 8092 --ephemeral-key --allow-unsigned-dev
 
 # Terminal 2: Verify health endpoint
 curl http://127.0.0.1:8092/health
 
 # Run the validator querying your live localhost HTTP miner
-python scripts/run_live_cycle.py --miner-endpoints "2=http://127.0.0.1:8092" --allow-private-endpoints
+# (--allow-private-endpoints is required to permit 127.0.0.1/private IPs; default production blocks private IPs)
+python scripts/run_live_cycle.py --no-discover-axons --miner-endpoints "2=http://127.0.0.1:8092" --allow-private-endpoints
 ```
 
 ---
@@ -67,7 +70,7 @@ python scripts/run_live_cycle.py --miner-endpoints "2=http://127.0.0.1:8092" --a
    ```bash
    btcli subnet register --netuid 781 --network test --wallet.name my_miner --wallet.hotkey default
    ```
-3. **Launch your hardened HTTP miner (validator `sr25519` authentication is ON by default) and advertise your public Axon (`bt.ServeAxon`):**
+3. **Launch your hardened HTTP miner (fail-closed validator `sr25519` authentication is ON by default) and advertise your public Axon (`bt.ServeAxon`):**
    ```bash
    python scripts/run_miner.py \
      --model physics \
@@ -80,8 +83,8 @@ python scripts/run_live_cycle.py --miner-endpoints "2=http://127.0.0.1:8092" --a
      --serve-axon \
      --external-ip <YOUR_PUBLIC_IPV4>
    ```
-   *(Optionally pass `--allowed-validators <SS58_1>,<SS58_2>`; otherwise the miner auto-loads validator-permit hotkeys from the metagraph. Private/loopback/link-local IPs are rejected by validator SSRF checks.)*
-4. **Validators dynamically discover your Axon** from the NetUID `781` metagraph (`--discover-axons`), send signed `FireChallenge` requests, store your pre-outcome receipt before the deadline, and score your forecast against the next NASA VIIRS overpass. If your endpoint is offline or returns an invalid signature/grid, you earn `0.0` for that round (there is no local fallback).
+   *(Optionally pass `--allowed-validators <SS58_1>,<SS58_2>`; otherwise the miner auto-loads validator-permit hotkeys from the metagraph and fails closed with `HTTP 401` if discovery fails. Private/loopback/link-local/CGNAT IPs, out-of-range ports, and hostnames resolving to any private IP are rejected by validator SSRF checks.)*
+4. **Validators dynamically discover your Axon** from the NetUID `781` metagraph (`--discover-axons`, default ON; validator UID `0` excluded), send signed `FireChallenge` requests, persist your signed pre-outcome receipt before the deadline, and score your forecast against the next NASA VIIRS overpass. If your endpoint is offline or returns an invalid signature/grid, you are recorded as `source="missing"` with `0.0` score and `0.0` round weight (zero silent local fallback).
 
 ---
 
@@ -100,33 +103,33 @@ class MyCustomFireModel(BaseFireMiner):
         # challenge provides:
         # - fire_grid_t0 (21x21 active VIIRS detections)
         # - frp_grid_t0 (21x21 Fire Radiative Power in MW)
-        # - elevation_grid (21x21 full-ROI 1 km Copernicus 90m DEM; 0.0 m = ocean)
+        # - elevation_grid (21x21 Copernicus 90m DEM fetched within <=5.5 km of hotspots; 0.0 m = ocean; >5.5 km defaults to 25m land)
         # - weather (temp_c, rh_pct, wind_speed_kmh, ux, uy, precip_mm, antecedent_rain_72h_mm, cloud_cover_pct)
-        features = extract_enriched_features(challenge)  # (441, 19) feature matrix
+        features = extract_enriched_features(challenge)  # (441, 18) feature matrix
         probs = my_model.predict_proba(features).reshape(21, 21)
         probs = apply_land_mask(probs, challenge)  # zero out ocean cells
         return [[round(float(probs[y, x]), 4) for x in range(21)] for y in range(21)]
 ```
 
-Then pass your instance directly into `create_miner_app(miner=MyCustomFireModel(...), signing_keypair=wallet.hotkey)` in [`firespread/miner_server.py`](../firespread/miner_server.py).
+Then pass your instance directly into `create_miner_app(miner=MyCustomFireModel(...), signing_keypair=wallet.hotkey, allowed_validators={...})` in [`firespread/miner_server.py`](../firespread/miner_server.py).
 
 ---
 
 ## 5. HTTP Wire Contract & Cryptographic Rules (`firespread/v2`)
 
-- **Endpoint:** `POST /v1/forecast` (`256 KB` strict request & response body cap).
+- **Endpoint:** `POST /v1/forecast` with a pure ASGI **streaming `256 KB` body cap** (oversized chunked bodies without `Content-Length` are terminated mid-stream with `HTTP 413` before full buffering).
 - **Hard Timeout:** Strict **`4000 ms` (`4.0 s`)** enforced in both the HTTP client and scoring (`<= 1500 ms` receives full `1.0×` timeliness multiplier; linear decay to `0.5×` at `4000 ms`; `> 4000 ms` rejected).
-- **Grid Validation:** Must be finite floats in `[0.0, 1.0]` with exact shape `21×21`.
-- **Two-Way Bound `sr25519` Signatures:**
-  1. **Validator → Miner Request:** Signed over `{protocol: "firespread/v2", type: "challenge_request", round_id, challenge_hash, target_uid, target_hotkey, request_nonce, validator, timestamp}` with nonce replay protection (`120 s` freshness window).
+- **Strict Matrix Validation:** `fire_grid_t0`, `frp_grid_t0`, `elevation_grid`, and returned `prob_grid` must all be finite floats with exact shape **`21×21`** (empty `elevation_grid=[]` is explicitly rejected with **`HTTP 422`**; returned probabilities must lie in `[0.0, 1.0]`).
+- **Two-Way Bound `sr25519` Signatures (Fail-Closed):**
+  1. **Validator → Miner Request:** Signed over `{protocol: "firespread/v2", type: "challenge_request", round_id, challenge_hash, target_uid, target_hotkey, request_nonce, validator, timestamp}` with canonical float/int `challenge_hash` normalization and nonce replay protection (`120 s` freshness window). If `allowed_validators` is unconfigured (`None`) or empty, the server fails closed (`HTTP 401`).
   2. **Miner → Validator Response:** Compute `commitment_hash = sha256(canonical_json({uid, hotkey, round_id, prob_grid}))`, echo `challenge_hash`, and sign `{protocol: "firespread/v2", round_id, challenge_hash, netuid, validator_hotkey, nonce, deadline_utc, uid, hotkey, commitment_hash, submitted_at_utc}` with your registered Bittensor `sr25519` hotkey.
-  3. Any tampered grid, mismatched challenge/validator/UID/hotkey, stale `submitted_at_utc`, or invalid signature is cryptographically rejected before scoring.
+  3. Any tampered grid, mismatched challenge/validator/UID/hotkey, stale/backdated `submitted_at_utc`, or invalid signature is cryptographically rejected both on receipt ingestion and before settlement.
 
 ---
 
 ## 6. How to Win Emissions (Anti-Gaming Summary)
 
-- **Calibrate probabilities honestly:** Scored with linear pooled `0.60 × Brier + 0.40 × (LogLoss / ln 2)` over burnable land cells within `<= 5 km` ROI. Extreme `0.0001` or `0.99` gambling strictly loses expected reward vs calibrated probabilities.
-- **Beat calibrated climatology:** Must beat the walk-forward empirical climatology baseline by `>= +1%` pooled skill (2-constant persistence, uniform guesses, and ocean-only tricks earn `0.0`).
-- **Don't copy or Sybil:** Delayed exact copycats (`> 200 ms` by validator monotonic arrival time) receive hard `0.0`; simultaneous exact clones suffer `1 / k²` dilution; noisy/shifted/affine clones share credit across a soft residual-kernel similarity cluster (`1 / N_eff^1.35`).
-- **Stay online & consistent:** New miners ramp smoothly over `4` rounds from `0.0` prior EMA; missed non-void rounds decay EMA by `0.90×`.
+- **Calibrate probabilities honestly:** Scored with undiscounted linear pooled `0.60 × Brier + 0.40 × (LogLoss / ln 2)` over burnable land cells within `<= 5 km` ROI. Extreme `0.0001` or `0.99` gambling strictly loses expected reward vs calibrated probabilities.
+- **Beat the 4-bin radial climatology baseline:** Must beat the walk-forward equal-round 4-bin radial baseline (`0`, `1.5`, `3.0`, `5.0 km`) by `>= +1%` pooled skill (pure distance tables without weather, 2-constant persistence, uniform guesses, and ocean-only tricks earn `0.0`).
+- **Don't copy or Sybil:** Continuous cliff-free cluster sharing (`1 / cluster_mass²`) scales down exact simultaneous clones (`1 / k²`), noisy/sign-pattern clones (`a = 0.02..0.06`), and climatology clones across all `k`. Late identical arrivals (`> 200 ms` by validator monotonic arrival time) receive a smoothly smaller cluster share rather than a hard `0.0` cliff, while originators keep `1.0×` credit.
+- **Complete probation & stay consistent:** New UIDs complete a mandatory **4-round probation** (`weight = 0` during rounds 1–3) followed by a 4-round ramp (blocking identity-reset farming); abrupt collapse to flat/uniform garbage immediately cuts banked EMA; missed non-void rounds decay EMA by `0.90×`; cloud-voided rounds freeze EMA unchanged.

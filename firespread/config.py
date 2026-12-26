@@ -70,22 +70,39 @@ BRIER_WEIGHT = 0.60
 LOGLOSS_WEIGHT = 0.40
 PROB_CLIP_EPS = 1e-4
 
-# Calibrated empirical climatology baseline (burning T0 vs non-burning ROI), updated walk-forward
-# from prior settled rounds via Beta-Binomial shrinkage. Replaces uncalibrated 0.95/0.02 static ref
-# so 2-constant climatology and uniform baselines fail the +1% gate while spatial spread models pass.
+# Calibrated 4-bin radial distance climatology baseline, updated walk-forward equal-round-weighted
+# from prior settled rounds via Beta-Binomial shrinkage (zero lookahead).
+# Defeats 2-constant climatology, uniform baselines, AND distance-only lookup tables without weather (A1).
 CLIMATOLOGY_PRIOR_BINS: tuple[tuple[float, float], ...] = (
-    (0.0, 0.35),    # Currently burning at T0 (empirical VIIRS persistence ~0.34-0.39)
-    (5.0, 0.052),   # Non-burning burnable land inside <=5 km ROI (empirical ~0.0515)
-    (999.0, 0.005), # Far background outside ROI
+    (0.0, 0.35),    # d == 0 km (currently burning at T0)
+    (1.5, 0.145),   # 0 < d <= 1.5 km (immediate 1-cell ring)
+    (3.0, 0.036),   # 1.5 < d <= 3.0 km (mid-ring)
+    (5.0, 0.011),   # 3.0 < d <= 5.0 km (outer burnable ROI)
+    (999.0, 0.003), # > 5.0 km far background outside ROI
 )
+CLIMATOLOGY_PRIOR_STRENGTH_ROUNDS = 10.0  # Equal-round shrinkage preventing 1 outlier fire from spiking baseline
+CLIMATOLOGY_MIN_RATE = 0.008              # Floor preventing LogLoss blow-up on rare outer-ring ignitions
 
-# Structural residual-kernel cluster anti-copy / Sybil parameters
-CLUSTER_KERNEL_SIGMA = 0.035        # Residual L1 scale for soft similarity kernel
-CLUSTER_KERNEL_FLOOR = 0.35         # Ignore weak incidental overlap below this kernel value
+# Continuous cliff-free anti-Sybil & soft arrival-ordered cluster sharing parameters (A3 + A4)
+CLUSTER_RESIDUAL_COS_FLOOR = 0.84   # Residual cosine floor (catches correlated/affine clones, protects honest models)
+CLUSTER_RESIDUAL_COS_SPAN = 0.14    # Smooth ramp from floor to 1.0 (zero cliff!)
+CLUSTER_L1_DECAY_SCALE = 0.040      # Smoothed L1 decay modulating residual cosine
+CLUSTER_PROX_L1_SCALE = 0.011       # Tight raw-space L1 proximity scale (catches near-climatology clones)
+CLUSTER_PROX_VCOS_FLOOR = 0.88      # Raw cosine floor for tight proximity cluster detection
+CLUSTER_PROX_VCOS_SPAN = 0.10
+CLUSTER_IID_SMOOTH_K = 7            # 1D moving-average window separating i.i.d. pixel noise from spatial physics
+CLUSTER_IID_RATIO_CEIL = 0.64       # Noise-cancellation ratio (sm_l1/raw_l1) below which diffs look like i.i.d. noise
+CLUSTER_IID_RATIO_SPAN = 0.18
+CLUSTER_IID_SM_L1_SCALE = 0.022     # Smoothed L1 scale after denoising
+CLUSTER_IID_VCOS_FLOOR = 0.65       # Denoised cosine floor (ensures random unrelated forecasts stay at 0)
+CLUSTER_IID_VCOS_SPAN = 0.22
+CLUSTER_KERNEL_FLOOR = 0.35         # Retained for backward-compatible imports
 EXACT_CLONE_SIM_THRESHOLD = 0.985   # Exact/near-exact duplicate threshold
 EXACT_CLONE_L1_THRESHOLD = 0.005    # Mean L1 distance threshold for exact clones
 SIMILARITY_COPY_THRESHOLD = 0.985   # Retained for backward-compatible imports
-SIMULTANEITY_WINDOW_MS = 200.0      # Realistic network RTT jitter window for delayed copycat check
+SIMULTANEITY_WINDOW_MS = 200.0      # Realistic network RTT jitter window for soft arrival weighting
+LATE_ARRIVAL_MAX_PENALTY = 2.5      # Max extra cluster mass weight for delayed copies (never hard-zero!)
+LATE_ARRIVAL_RAMP_MS = 400.0        # Delay ramp scale beyond SIMULTANEITY_WINDOW_MS
 
 # Strict timing & network safety bounds
 LATENCY_SOFT_MS = 1500.0
@@ -97,15 +114,20 @@ MAX_WEATHER_BYTES = 5 * 1024 * 1024 # 5 MB safety cap for Open-Meteo JSON respon
 MAX_STRING_LEN = 128                # Max length for miner_name / model_family / round_id / region
 COMMIT_DEADLINE_MARGIN_S = 1800.0   # Forecast receipt must arrive >= 30 min before T0 + horizon
 
-# Pooled reward, EMA reputation & robust consensus hardening
+# Pooled reward, EMA reputation, anti-banking & robust consensus hardening (A2 + A5)
 EMA_ALPHA = 0.25
 EMA_ABSENT_DECAY = 0.90             # Decay EMA by 10% per missed non-void round
-MIN_SKILL_GATE = 0.01               # Must beat calibrated climatology baseline by >= +1% pooled
+EMA_POOLED_DECAY = 1.0              # Exact undiscounted linear pooling (strictly proper; banking stopped by collapse cut)
+EMA_COLLAPSE_SKILL_WARN = -0.15     # Round skill below this triggers rapid EMA collapse decay
+EMA_COLLAPSE_SKILL_CUT = -0.30      # Round skill below this immediately zeroes EMA (stops uniform banking)
+EMA_COLLAPSE_KEEP = 0.20            # Fraction of prior EMA retained on severe performance collapse
+MIN_SKILL_GATE = 0.01               # Must beat calibrated 4-bin climatology baseline by >= +1% pooled
 LOSS_DENOM_FLOOR = 0.05             # Denominator floor preventing quiet-round ratio blow-up
 BRIER_DENOM_FLOOR = 0.02
-CONSENSUS_MAX_MINER_WEIGHT = 0.50   # Per-miner cap in consensus when >= 2 miners are weighted
-CONSENSUS_P_MAX = 0.92              # Plausible probability ceiling for consensus aggregation
-NEWCOMER_RAMP_ROUNDS = 4            # Rounds required for a new UID to reach full consensus weight cap
+CONSENSUS_MAX_MINER_WEIGHT = 0.50   # Per-miner cap (never lifts small weights; excess anchors to climatology)
+CONSENSUS_P_MAX = 0.92              # Plausible probability ceiling for ALL consensus aggregations (incl. single miner)
+NEWCOMER_PROBATION_ROUNDS = 4       # Mandatory probation rounds before new UID earns weight > 0 (stops ID-reset)
+NEWCOMER_RAMP_ROUNDS = 4            # Additional ramp rounds after probation to reach full weight
 
 # Australian major regions for human-readable location naming
 AU_STATE_HINTS = (

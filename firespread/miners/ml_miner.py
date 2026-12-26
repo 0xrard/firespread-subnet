@@ -31,22 +31,22 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         # Empirically calibrated prior weights on the 12 core physical features (cold-start & shrinkage anchor)
         self._prior_coef = np.array(
             [
-                0.55,   # is_burning_t0
-                -0.52,  # min_dist_km
-                1.05,   # inv_dist
-                0.10,   # nbr_1_5km
-                0.02,   # nbr_3km
-                0.85,   # downwind_score
-                0.12,   # crosswind_score
-                0.45,   # upslope_score
-                0.15,   # wind_speed_kmh
-                0.25,   # dryness_index
-                0.20,   # log_local_frp
-                -0.12,  # horizon_hours
+                0.65,   # is_burning_t0
+                -0.92,  # min_dist_km
+                0.30,   # inv_dist
+                0.08,   # nbr_1_5km
+                0.07,   # nbr_3km
+                1.45,   # downwind_score (strong downwind boost + upwind suppression)
+                0.04,   # crosswind_score
+                0.55,   # upslope_score
+                0.03,   # wind_speed_kmh
+                0.45,   # dryness_index
+                0.08,   # log_local_frp
+                -0.06,  # horizon_hours
             ],
             dtype=np.float64,
         )
-        self._prior_intercept = -3.05
+        self._prior_intercept = -2.85
         self._fitted_rounds = 0
 
     def fit_from_history(self, challenges: list[FireChallenge], ground_truths: list[list[list[float]]]) -> bool:
@@ -84,19 +84,47 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         n = challenge.grid_size
         X_rich = extract_enriched_features(challenge)
         X_base = X_rich[:, :12]
-        prior_logits = np.clip(X_base @ self._prior_coef + self._prior_intercept, -12.0, 12.0)
+        is_now = X_base[:, 0]
+        dist = X_base[:, 1]
+        nbr1 = X_base[:, 3]
+        nbr3 = X_base[:, 4]
+        downwind = X_base[:, 5]
+        upslope = X_base[:, 7]
+        dry = X_base[:, 9]
+        frp = X_base[:, 10]
+
+        # Smooth radial persistence anchor in log-odds space + physical wind/slope/dryness/cluster-mass modulation
+        base_p = np.where(
+            is_now > 0.0,
+            0.34,
+            np.where(
+                dist <= 1.5,
+                0.14,
+                np.where(dist <= 3.0, 0.036, np.where(dist <= 5.0, 0.011, 0.003)),
+            ),
+        )
+        base_logit = np.log(base_p / (1.0 - base_p))
+        # Centered modulations (positive for large hot dry downwind fronts, negative for cool upwind flanks)
+        adj = (
+            1.20 * downwind
+            + 0.35 * upslope
+            + 0.045 * (np.minimum(nbr3, 25.0) - 9.0)
+            + 0.30 * (dry - 0.50)
+            + 0.08 * (frp - 0.50)
+        )
+        prior_logits = np.clip(base_logit + adj, -8.0, 1.8)
         prior_probs = 1.0 / (1.0 + np.exp(-prior_logits))
 
         if self._model is not None:
             ml_probs = self._model.predict_proba(X_rich)[:, 1]
             # Empirical-Bayes shrinkage: smoothly ramp HistGBM authority as verified NASA passes grow
-            ml_weight = min(0.75, self._fitted_rounds / 16.0)
+            ml_weight = min(0.65, self._fitted_rounds / 14.0)
             probs = (1.0 - ml_weight) * prior_probs + ml_weight * ml_probs
         else:
             probs = prior_probs
 
         # Suppress far-field noise (>7.5 km from any active pixel) smoothly and mask ocean water
-        far_mask = X_base[:, 1] > 7.5
+        far_mask = dist > 7.5
         probs = np.where(far_mask, np.minimum(probs, 0.002), probs)
-        probs = apply_land_mask(np.clip(probs, 0.001, 0.95).reshape((n, n)), challenge)
+        probs = apply_land_mask(np.clip(probs, 0.002, 0.90).reshape((n, n)), challenge)
         return [[round(float(probs[y, x]), 4) for x in range(n)] for y in range(n)]

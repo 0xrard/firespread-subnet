@@ -16,10 +16,11 @@ import ipaddress
 import json
 import math
 import secrets
+import socket
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 import httpx
@@ -57,31 +58,65 @@ def _parse_iso_utc(iso_str: str) -> datetime | None:
         return None
 
 
-def validate_http_endpoint(endpoint: str, allow_private: bool = False) -> bool:
-    """Validate scheme, host, and TCP port of a miner HTTP endpoint (SSRF defense B-07)."""
+def _default_dns_resolver(host: str, port: int) -> list[str]:
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    ips: list[str] = []
+    for info in infos:
+        sockaddr = info[4]
+        if sockaddr and isinstance(sockaddr[0], str):
+            ips.append(sockaddr[0])
+    return ips
+
+
+def validate_http_endpoint(
+    endpoint: str,
+    allow_private: bool = False,
+    resolver: Callable[[str, int], list[str]] | None = None,
+) -> bool:
+    """Validate scheme, host, DNS resolution (all resolved IPs public), and TCP port 1..65535 (B-07).
+
+    Never raises ValueError on invalid/out-of-range ports (e.g. `:99999`) or malformed URLs.
+    """
+    if not endpoint or not isinstance(endpoint, str):
+        return False
     try:
         parsed = urlparse(endpoint)
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return False
     except Exception:
         return False
+
     if parsed.scheme not in {"http", "https"}:
         return False
     host = parsed.hostname or ""
     if not host:
         return False
-    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
     if port < 1 or port > 65535:
         return False
     if allow_private:
         return True
+
+    # Literal IP address check
     try:
         ipaddress.ip_address(host)
         return is_public_routable_ip(host)
     except ValueError:
-        # Reject local/internal hostnames when private endpoints are disallowed
-        low = host.lower()
-        if low in {"localhost", "localhost.localdomain"} or low.endswith((".local", ".internal")):
-            return False
-        return "." in low
+        pass
+
+    # Hostname check: reject obvious local names and resolve DNS to ensure EVERY resolved IP is public
+    low = host.lower().rstrip(".")
+    if not low or "." not in low or low in {"localhost", "localhost.localdomain"} or low.endswith((".local", ".internal")):
+        return False
+
+    resolve_fn = resolver or _default_dns_resolver
+    try:
+        resolved_ips = resolve_fn(host, port)
+    except Exception:
+        return False
+    if not resolved_ips:
+        return False
+    return all(is_public_routable_ip(ip) for ip in resolved_ips)
 
 
 def canonical_forecast_bytes(
@@ -249,11 +284,17 @@ def verify_validator_request(
     target_hotkey: str = "",
     request_nonce: str = "",
     seen_nonces: dict[str, float] | None = None,
+    allow_any_signed_validator: bool = False,
 ) -> bool:
-    """Verify validator sr25519 request signature, allowlist, freshness, target binding, and replay nonce."""
+    """Verify validator sr25519 request signature, fail-closed allowlist, freshness, target binding, and nonce (B-03)."""
     if not validator_hotkey or not timestamp_iso or not signature_hex:
         return False
-    if allowed_validators is not None and validator_hotkey not in allowed_validators:
+    if not allow_any_signed_validator:
+        if allowed_validators is None or len(allowed_validators) == 0:
+            return False
+        if validator_hotkey not in allowed_validators:
+            return False
+    elif allowed_validators is not None and validator_hotkey not in allowed_validators:
         return False
     dt = _parse_iso_utc(timestamp_iso)
     if dt is None:

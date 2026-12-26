@@ -84,6 +84,12 @@ def main() -> None:
         hotkey_ss58 = signing_kp.ss58_address
         uid = args.uid if args.uid is not None else 1
         print(f"[FireSpread Miner] Ephemeral dev sr25519 hotkey: {hotkey_ss58} (UID {uid})", flush=True)
+        if not args.allow_unsigned_dev and not allowed_validators:
+            print(
+                "[FireSpread Miner] Fail-closed auth active: pass --allowed-validators <SS58> "
+                "or --allow-unsigned-dev to accept local dev queries.",
+                flush=True,
+            )
     else:
         wallet = Wallet(name=args.wallet, hotkey=args.hotkey)
         signing_kp = wallet.hotkey
@@ -111,7 +117,12 @@ def main() -> None:
                     flush=True,
                 )
             except Exception as exc:
-                print(f"[FireSpread Miner] Warning: could not load validator allowlist ({exc})", flush=True)
+                allowed_validators = set()
+                print(
+                    f"[FireSpread Miner] Warning: could not load validator allowlist ({exc}); "
+                    "running fail-closed (all requests will return 401 until configured).",
+                    flush=True,
+                )
         print(
             f"[FireSpread Miner] Loaded Bittensor wallet={args.wallet} hotkey={args.hotkey} "
             f"ss58={hotkey_ss58} netuid={args.netuid} uid={uid}",

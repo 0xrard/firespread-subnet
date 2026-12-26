@@ -109,7 +109,7 @@ def test_lazy_static_miner_eliminated_to_zero():
     assert abs(sum(s.normalized_weight for s in settlement.miner_scores) - 1.0) < 1e-6
 
 
-def test_delayed_copycat_gets_hard_zero_while_originator_keeps_full_credit():
+def test_delayed_copycat_penalized_while_originator_keeps_full_credit():
     ch, g1 = _make_synthetic_challenge_and_truth(seed=22)
     honest = CalibratedSpatioMLMiner(1, "hk_orig")
     copycat = CopycatAdversaryMiner(9, "hk_copy", target_miner=honest, noise_eps=0.0002)
@@ -122,12 +122,12 @@ def test_delayed_copycat_gets_hard_zero_while_originator_keeps_full_credit():
 
     assert by_uid[1].copycat_flag is False
     assert by_uid[1].anti_copy_mult == 1.0
-    assert by_uid[1].normalized_weight == 1.0
+    assert by_uid[1].normalized_weight > 0.75
 
+    # A4: Late identical arrival gets soft cluster penalty (NOT hard-0 for realistic 250ms network RTT)
     assert by_uid[9].copycat_flag is True
-    assert by_uid[9].anti_copy_mult == 0.0
-    assert by_uid[9].final_round_score == 0.0
-    assert by_uid[9].normalized_weight == 0.0
+    assert 0.0 < by_uid[9].anti_copy_mult < 0.30
+    assert by_uid[9].normalized_weight < 0.25
 
 
 def test_simultaneous_sybil_clones_suffer_quadratic_dilution():

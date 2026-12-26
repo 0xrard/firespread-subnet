@@ -36,6 +36,6 @@ print('Metagraph:', [(n.uid, n.hotkey, str(n.total_stake)) for n in sub.subnets.
 ```
 
 ## On-Chain Multi-Miner Competition Verified
-- All 5 reference neurons (1 validator + 4 competing miners: ML, Rothermel Wind/Slope Physics, Isotropic Baseline, and Lazy Static Adversary) are registered live on Bittensor Testnet **NetUID `781`**.
-- The validator evaluates every miner against real NASA FIRMS VIIRS 375m satellite overpasses, dynamically intersects scored UIDs with the live Testnet metagraph, and submits normalized weights via `bt.CommitWeights` (commit-reveal enabled), assigning `0.0000` weight to `LazyStatic-Adversary` (`UID 4`).
+- All 5 reference neurons (1 validator + 4 competing miners: ML, Rothermel-inspired Wind/Slope Physics, Isotropic Diffusion Baseline, and Lazy Static Adversary) are registered live on Bittensor Testnet **NetUID `781`**.
+- The validator evaluates every miner against real NASA FIRMS VIIRS 375m satellite overpasses (target 6–12h spread horizon; 5–16h actual polar overpass matching window), dynamically intersects scored UIDs with the live Testnet metagraph, and submits normalized weights via `bt.CommitWeights` (commit-reveal enabled), assigning `0.0000` weight to `LazyStatic-Adversary` (`UID 4`).
 - External third-party miners can join NetUID `781` at any time by following [`docs/MINING.md`](MINING.md).

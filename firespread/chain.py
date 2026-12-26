@@ -126,17 +126,30 @@ class BittensorChainClient:
         self,
         netuid: int | None = None,
         allow_private: bool = False,
+        exclude_uids: set[int] | None = None,
+        exclude_validator_uid0: bool = True,
     ) -> dict[int, str]:
-        """Return `{uid: 'http://ip:port'}` for registered miners with validated public Axons (B-07)."""
+        """Return `{uid: 'http://ip:port'}` for registered miner UIDs with validated public Axons (B-02 + B-07).
+
+        Excludes validator UID 0 (and any `exclude_uids`) so validators never query themselves as miners.
+        """
+        excluded = set(int(u) for u in (exclude_uids or set()))
+        if exclude_validator_uid0:
+            excluded.add(0)
         endpoints: dict[int, str] = {}
         for row in self.get_metagraph_summary(netuid=netuid):
+            uid = int(row["uid"])
+            if uid in excluded:
+                continue
+            if exclude_validator_uid0 and bool(row.get("validator_permit", False)) and uid == 0:
+                continue
             url = validate_axon_endpoint(
                 ip=str(row.get("axon_ip", "")),
                 port=int(row.get("axon_port", 0) or 0),
                 allow_private=allow_private,
             )
             if url is not None:
-                endpoints[int(row["uid"])] = url
+                endpoints[uid] = url
         return endpoints
 
     def discover_validator_hotkeys(self, netuid: int | None = None, min_stake: float = 0.0) -> set[str]:

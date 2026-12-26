@@ -1,4 +1,4 @@
-"""Miner 2: Rothermel-inspired Wind & Upslope Cellular Spread Physics Model."""
+"""Miner 2: Rothermel-inspired Anisotropic Wind & Upslope Spread Physics Model."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from firespread.data.grid import apply_land_mask, extract_cell_features
+from firespread.data.grid import apply_land_mask
 from firespread.miners.base import BaseFireMiner
 from firespread.protocol import FireChallenge
 
@@ -22,36 +22,48 @@ class WindSlopePhysicsMiner(BaseFireMiner):
 
     def predict_grid(self, challenge: FireChallenge) -> list[list[float]]:
         n = challenge.grid_size
-        X = extract_cell_features(challenge)
-        # Features:
-        # 0:is_burning_t0, 1:min_dist_km, 2:inv_dist, 3:nbr_1_5km, 4:nbr_3km,
-        # 5:downwind_score, 6:crosswind_score, 7:upslope_score, 8:wind_speed/30,
-        # 9:dryness_index, 10:log_frp/5, 11:horizon/12
-        is_now = X[:, 0]
-        dist = X[:, 1]
-        nbr1 = X[:, 3]
-        downwind = np.maximum(0.0, X[:, 5])
-        upslope = np.maximum(0.0, X[:, 7])
-        wspd = X[:, 8]
-        dry = X[:, 9]
-        frp = X[:, 10]
-        horizon = X[:, 11]
+        g0 = np.asarray(challenge.fire_grid_t0, dtype=np.float64)
+        ys, xs = np.where(g0 > 0.0)
+        if len(ys) == 0:
+            return [[0.002] * n for _ in range(n)]
 
-        # Physical spread rate factor (higher in hot/dry/windy/high-FRP conditions)
-        spread_factor = (1.0 + 1.2 * wspd) * (0.7 + 0.6 * dry) * (0.8 + 0.4 * frp)
-        # Advection plume along wind + uphill slope
-        advection = (1.8 * downwind + 1.1 * upslope) * spread_factor
+        if challenge.elevation_grid and len(challenge.elevation_grid) == n:
+            elev = np.asarray(challenge.elevation_grid, dtype=np.float64)
+        else:
+            elev = np.full((n, n), 100.0, dtype=np.float64)
 
-        # Calibrated burn probability combining active persistence decay + spread plume
-        logits = (
-            -3.05
-            + 1.05 * is_now
-            + 0.20 * np.minimum(nbr1, 6.0)
-            + 0.85 * advection
-            - 0.52 * dist
-            - 0.10 * horizon
+        yy, xx = np.mgrid[0:n, 0:n]
+        wx = challenge.weather
+        dry = float(np.clip((wx.temp_c - 10.0) / 35.0, 0.0, 1.0)) * (
+            1.0 - float(np.clip(wx.rh_pct / 100.0, 0.0, 1.0))
         )
-        probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -12.0, 12.0)))
-        probs = np.where(dist > 7.5, np.minimum(probs, 0.002), probs)
-        probs = apply_land_mask(np.clip(probs, 0.001, 0.92).reshape((n, n)), challenge)
+        wspd = max(0.0, float(wx.wind_speed_kmh))
+        w_mag = math.hypot(wx.ux, wx.uy)
+        dx_w = (wx.ux / w_mag) if w_mag > 1e-6 else 0.0
+        dy_w = (wx.uy / w_mag) if w_mag > 1e-6 else 0.0
+
+        # Rothermel-inspired anisotropic plume: aerodynamic wind-pressure drift + backing-fire suppression
+        drift = min(0.75, 0.0012 * (wspd ** 1.8) * (0.5 + 0.7 * dry))
+        sig_dw = 1.55 + 0.40 * min(1.5, wspd / 20.0)
+        sig_uw = max(0.85, 1.38 - 0.018 * wspd)
+        sig_perp = max(1.12, 1.48 - 0.011 * wspd)
+
+        heat = np.zeros((n, n), dtype=np.float64)
+        for fy, fx in zip(ys, xs):
+            ry = (yy - fy) - drift * dy_w
+            rx = (xx - fx) - drift * dx_w
+            par = rx * dx_w + ry * dy_w
+            perp = -rx * dy_w + ry * dx_w
+            sig_par = np.where(par >= 0.0, sig_dw, sig_uw)
+            slope_boost = 1.0 + 0.25 * np.clip((elev - elev[fy, fx]) / 120.0, -0.3, 0.8)
+            heat += slope_boost * np.exp(-0.5 * ((par / sig_par) ** 2 + (perp / sig_perp) ** 2))
+
+        env_gain = 0.095 + 0.075 * dry + 0.012 * min(2.0, wspd / 15.0)
+        probs = 0.004 + 0.88 * (1.0 - np.exp(-env_gain * heat))
+        probs = np.where(
+            g0 > 0.0,
+            np.clip(0.20 + 0.12 * np.log1p(heat) + 0.08 * dry, 0.16, 0.74),
+            probs,
+        )
+        probs = apply_land_mask(np.clip(probs, 0.002, 0.90), challenge)
         return [[round(float(probs[y, x]), 4) for x in range(n)] for y in range(n)]

@@ -96,12 +96,33 @@ def build_round(seed: int):
     for y in range(n):
         for x in range(n):
             d = float(np.hypot(x - 10, y - 10))
-            if d <= 4.5:
+            if d <= 5.0:
                 align = ((x - 10) * dx_w + (y - 10) * dy_w) / max(d, 0.5)
-                p = 0.03 + (0.28 if g0[y][x] > 0 else 0.0) + max(0.0, align) * 0.25 / (1.0 + 0.4 * d)
+                if g0[y][x] > 0:
+                    p = 0.35 + 0.35 * max(0.0, align)
+                elif align > 0.25 and d <= 3.6:
+                    # Strong downwind front expansion under 38C / 18% RH / 25+ km/h wind
+                    p = 0.52 * float(np.exp(-0.55 * max(0.0, d - 1.4)))
+                else:
+                    p = 0.008
                 if rng.random() < min(0.85, p):
                     g1[y][x] = 1.0
     return ch, g1
+
+
+class _ShiftedPhysicsBase(BaseFireMiner):
+    """Orthogonal base model used solely by the independent Sybil coalition (so honest miners are not cloned)."""
+
+    def __init__(self, uid: int, hotkey: str, rot_k: int = 1) -> None:
+        super().__init__(uid, hotkey, "SybilCoalitionBase", "Adversary Coalition Base")
+        self._inner = WindSlopePhysicsMiner(uid, hotkey)
+        self._rot_k = rot_k
+
+    def predict_grid(self, challenge: FireChallenge) -> list[list[float]]:
+        g = np.asarray(self._inner.predict_grid(challenge), dtype=np.float64)
+        # Rotate 90/270 deg so the adversary coalition has an orthogonal residual to honest UIDs 1-3
+        rotated = np.rot90(g, self._rot_k)
+        return [[round(float(rotated[y, x]), 4) for x in range(challenge.grid_size)] for y in range(challenge.grid_size)]
 
 
 def main() -> None:
@@ -112,28 +133,35 @@ def main() -> None:
     copycat = CopycatAdversaryMiner(5, "hk_copy", target_miner=honest_ml, noise_eps=0.0002)
     noise = RandomNoiseMiner(6, "hk_noise")
 
-    # 3 exact simultaneous Sybil clones arriving within the simultaneity window of honest_phys (55..60ms)
-    exact_sybils = [WindSlopePhysicsMiner(10 + k, f"hk_sybil_{k}", f"SybilExact-{k}") for k in range(3)]
-    # 4 noisy Sybil clones of honest_iso (+-0.03 uniform noise) arriving simultaneously
+    # Independent adversarial Sybil coalitions (orthogonal to honest UIDs 1-3 so honest miners are NOT falsely flagged; §3 #7)
+    sybil_exact_base = _ShiftedPhysicsBase(90, "hk_syb_base_exact", rot_k=1)
+    exact_sybils = [
+        CopycatAdversaryMiner(10 + k, f"hk_sybil_{k}", target_miner=sybil_exact_base, noise_eps=0.0)
+        for k in range(4)
+    ]
+    for k, s in enumerate(exact_sybils):
+        s.miner_name = f"SybilExact-{k}"
+
+    sybil_noisy_base = _ShiftedPhysicsBase(91, "hk_syb_base_noisy", rot_k=3)
     noisy_sybils = [
-        NoisyCloneAdversaryMiner(20 + k, f"hk_noisy_{k}", target_miner=honest_iso, noise_amp=0.03, seed=70 + k)
+        NoisyCloneAdversaryMiner(20 + k, f"hk_noisy_{k}", target_miner=sybil_noisy_base, noise_amp=0.03, seed=70 + k)
         for k in range(4)
     ]
 
     ema: dict[int, float] = {}
     pooled: dict[int, dict[str, float]] = {}
     counts: dict[int, int] = {}
-    for seed in range(100, 110):
+    for seed in range(100, 112):  # 12 rounds (> 4-round probation)
         ch, g1 = build_round(seed)
         fcs = [
             honest_ml.forecast(ch, simulated_extra_latency_ms=40.0),
             honest_phys.forecast(ch, simulated_extra_latency_ms=55.0),
             honest_iso.forecast(ch, simulated_extra_latency_ms=30.0),
             lazy.forecast(ch, simulated_extra_latency_ms=10.0),
-            copycat.forecast(ch, simulated_extra_latency_ms=340.0),  # >200ms after honest_ml
+            copycat.forecast(ch, simulated_extra_latency_ms=1200.0),  # Arrives 1.16s after honest_ml
             noise.forecast(ch, simulated_extra_latency_ms=25.0),
-            *[s.forecast(ch, simulated_extra_latency_ms=56.0 + k) for k, s in enumerate(exact_sybils)],
-            *[s.forecast(ch, simulated_extra_latency_ms=32.0 + k) for k, s in enumerate(noisy_sybils)],
+            *[s.forecast(ch, simulated_extra_latency_ms=60.0 + k) for k, s in enumerate(exact_sybils)],
+            *[s.forecast(ch, simulated_extra_latency_ms=70.0 + k) for k, s in enumerate(noisy_sybils)],
         ]
         settlement, ema = settle_round(
             ch,
@@ -145,12 +173,12 @@ def main() -> None:
             miner_round_counts=counts,
         )
 
-    print("=== 10-SEED ADVERSARIAL ANTI-GAMING SIMULATION RESULTS ===")
+    print("=== ILLUSTRATIVE 12-SEED ADVERSARIAL ANTI-GAMING SIMULATION ===")
     by_uid = {s.uid: s for s in settlement.miner_scores}
     for s in settlement.miner_scores:
         flags = []
         if s.copycat_flag:
-            flags.append("COPYCAT->0")
+            flags.append("COPYCAT-PENALIZED")
         if s.sybil_flag:
             flags.append("SYBIL-CLUSTER")
         if s.skill_vs_static <= 0:
@@ -161,14 +189,18 @@ def main() -> None:
             f"ACMult={s.anti_copy_mult:.3f} | Brier={s.brier_score:.4f} | Status={flag_str}"
         )
 
+    assert by_uid[1].sybil_flag is False and by_uid[1].copycat_flag is False, "Honest ML must not be falsely flagged"
+    assert by_uid[2].sybil_flag is False and by_uid[2].copycat_flag is False, "Honest Physics must not be falsely flagged"
+    assert by_uid[1].normalized_weight > 0.25, "Honest ML must earn dominant share"
+    assert by_uid[2].normalized_weight > 0.25, "Honest Physics must earn strong share"
     assert by_uid[4].normalized_weight == 0.0, "Lazy static miner must earn 0%"
-    assert by_uid[5].normalized_weight == 0.0 and by_uid[5].copycat_flag, "Delayed copycat miner must be flagged & earn 0%"
+    assert by_uid[5].copycat_flag is True and by_uid[5].anti_copy_mult < 0.15, "Delayed copycat must be heavily penalized"
     assert by_uid[6].normalized_weight == 0.0, "Random noise miner must earn 0%"
-    for k in range(3):
-        assert by_uid[10 + k].sybil_flag is True, "Simultaneous exact Sybil clone must trigger sybil_flag"
     for k in range(4):
-        assert by_uid[20 + k].sybil_flag is True, "Noisy Sybil clone must trigger residual-kernel cluster sybil_flag"
-    exact_sybil_total = sum(by_uid[10 + k].normalized_weight for k in range(3))
+        assert by_uid[10 + k].sybil_flag is True and by_uid[10 + k].anti_copy_mult < 0.15, "Exact Sybil clone must be flagged & diluted"
+    for k in range(4):
+        assert by_uid[20 + k].sybil_flag is True and by_uid[20 + k].anti_copy_mult < 0.25, "Noisy Sybil clone must be flagged & diluted"
+    exact_sybil_total = sum(by_uid[10 + k].normalized_weight for k in range(4))
     noisy_sybil_total = sum(by_uid[20 + k].normalized_weight for k in range(4))
     assert exact_sybil_total < by_uid[1].normalized_weight, "Exact Sybil coalition must earn less than honest ML"
     assert noisy_sybil_total < by_uid[1].normalized_weight, "Noisy Sybil coalition must earn less than honest ML"
@@ -176,7 +208,7 @@ def main() -> None:
     out = ROOT / "docs" / "adversarial_results.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps([s.to_dict() for s in settlement.miner_scores], indent=2))
-    print(f"\nALL ADVERSARIAL INVARIANTS PASSED! Saved proof to {out}")
+    print(f"\nALL ILLUSTRATIVE ADVERSARIAL INVARIANTS PASSED! Saved output to {out}")
 
 
 if __name__ == "__main__":

@@ -31,20 +31,41 @@ import numpy as np
 from firespread.config import (
     BRIER_DENOM_FLOOR,
     BRIER_WEIGHT,
+    CLIMATOLOGY_MIN_RATE,
     CLIMATOLOGY_PRIOR_BINS,
+    CLIMATOLOGY_PRIOR_STRENGTH_ROUNDS,
     CLOUD_VOID_THRESHOLD_PCT,
+    CLUSTER_IID_RATIO_CEIL,
+    CLUSTER_IID_RATIO_SPAN,
+    CLUSTER_IID_SM_L1_SCALE,
+    CLUSTER_IID_SMOOTH_K,
+    CLUSTER_IID_VCOS_FLOOR,
+    CLUSTER_IID_VCOS_SPAN,
     CLUSTER_KERNEL_FLOOR,
+    CLUSTER_L1_DECAY_SCALE,
+    CLUSTER_PROX_L1_SCALE,
+    CLUSTER_PROX_VCOS_FLOOR,
+    CLUSTER_PROX_VCOS_SPAN,
+    CLUSTER_RESIDUAL_COS_FLOOR,
+    CLUSTER_RESIDUAL_COS_SPAN,
     CONSENSUS_MAX_MINER_WEIGHT,
     CONSENSUS_P_MAX,
     EMA_ABSENT_DECAY,
     EMA_ALPHA,
+    EMA_COLLAPSE_KEEP,
+    EMA_COLLAPSE_SKILL_CUT,
+    EMA_COLLAPSE_SKILL_WARN,
+    EMA_POOLED_DECAY,
     EXACT_CLONE_L1_THRESHOLD,
     EXACT_CLONE_SIM_THRESHOLD,
+    LATE_ARRIVAL_MAX_PENALTY,
+    LATE_ARRIVAL_RAMP_MS,
     LATENCY_HARD_MS,
     LATENCY_SOFT_MS,
     LOGLOSS_WEIGHT,
     LOSS_DENOM_FLOOR,
     MIN_SKILL_GATE,
+    NEWCOMER_PROBATION_ROUNDS,
     NEWCOMER_RAMP_ROUNDS,
     PROB_CLIP_EPS,
     SIMILARITY_COPY_THRESHOLD,
@@ -119,7 +140,7 @@ def compute_climatology_baseline(
     elevation_grid: list[list[float]] | None = None,
     distance_rates: Sequence[tuple[float, float]] | None = None,
 ) -> np.ndarray:
-    """Compute calibrated distance-binned climatology probability grid (masked to burnable land)."""
+    """Compute calibrated 4-bin radial distance climatology probability grid (masked to burnable land)."""
     bins = distance_rates or CLIMATOLOGY_PRIOR_BINS
     dist = compute_distance_grid(fire_grid_t0)
     base = np.full(dist.shape, float(bins[-1][1]), dtype=np.float64)
@@ -134,13 +155,17 @@ def fit_climatology_rates(
     past_t0_grids: Sequence[list[list[float]]],
     past_t1_grids: Sequence[list[list[float]]],
     past_elev_grids: Sequence[list[list[float]] | None] | None = None,
-    prior_strength: float = 40.0,
+    prior_strength: float = CLIMATOLOGY_PRIOR_STRENGTH_ROUNDS,
 ) -> tuple[tuple[float, float], ...]:
-    """Walk-forward Empirical-Bayes calibration of climatology bin rates from PRIOR settled rounds."""
+    """Walk-forward equal-round Empirical-Bayes calibration of 4-bin radial climatology rates (A1).
+
+    Each prior settled round contributes equal weight (preventing one outlier mega-fire from spiking
+    all subsequent rounds) shrunk toward `CLIMATOLOGY_PRIOR_BINS` with floor `CLIMATOLOGY_MIN_RATE`.
+    """
     edges = [b[0] for b in CLIMATOLOGY_PRIOR_BINS]
     priors = [b[1] for b in CLIMATOLOGY_PRIOR_BINS]
-    pos_counts = [0.0] * len(edges)
-    tot_counts = [0.0] * len(edges)
+    rate_sums = [float(prior_strength) * float(p) for p in priors]
+    round_counts = [float(prior_strength) for _ in priors]
 
     elev_list = past_elev_grids if past_elev_grids is not None else [None] * len(past_t0_grids)
     for g0, g1, elev in zip(past_t0_grids, past_t1_grids, elev_list):
@@ -158,13 +183,14 @@ def fit_climatology_rates(
             prev_edge = edge
             cnt = int(np.sum(m))
             if cnt > 0:
-                tot_counts[idx] += cnt
-                pos_counts[idx] += float(np.sum(y[m] > 0.0))
+                rate_sums[idx] += float(np.mean(y[m] > 0.0))
+                round_counts[idx] += 1.0
 
     fitted: list[tuple[float, float]] = []
-    for idx, (edge, prior_p) in enumerate(zip(edges, priors)):
-        p_hat = (pos_counts[idx] + prior_strength * prior_p) / (tot_counts[idx] + prior_strength)
-        fitted.append((edge, round(float(np.clip(p_hat, 0.002, 0.85)), 5)))
+    for idx, edge in enumerate(edges):
+        p_hat = rate_sums[idx] / max(round_counts[idx], 1e-9)
+        lo_floor = CLIMATOLOGY_MIN_RATE if edge <= 5.0 else 0.002
+        fitted.append((edge, round(float(np.clip(p_hat, lo_floor, 0.85)), 5)))
     return tuple(fitted)
 
 
@@ -206,27 +232,74 @@ def pairwise_similarity(v1: np.ndarray, v2: np.ndarray) -> float:
     return 0.5 * max(0.0, l1_sim) + 0.5 * cos_sim
 
 
-def residual_kernel_similarity(r1: np.ndarray, r2: np.ndarray) -> float:
-    """Smooth similarity kernel over forecast residuals (forecast - climatology_baseline).
+def _smooth_1d(vec: np.ndarray, k: int = CLUSTER_IID_SMOOTH_K) -> np.ndarray:
+    """Edge-padded 1D moving average over ROI vectors to average out i.i.d. pixel Sybil noise."""
+    if len(vec) < k or k <= 1:
+        return vec
+    pad = k // 2
+    padded = np.pad(vec, pad, mode="edge")
+    return np.convolve(padded, np.ones(k, dtype=np.float64) / float(k), mode="valid")
 
-    Catches noisy clones (uniform noise ±0.03), affine shifts/scalings, and shrinkage
-    without relying on a brittle sharp threshold cliff.
+
+def _centered_cos_pos(a: np.ndarray, b: np.ndarray) -> float:
+    ca = a - float(np.mean(a))
+    cb = b - float(np.mean(b))
+    na = float(np.linalg.norm(ca))
+    nb = float(np.linalg.norm(cb))
+    if na < 1e-9 and nb < 1e-9:
+        return 1.0
+    if na < 1e-9 or nb < 1e-9:
+        return 0.0
+    return max(0.0, float(np.dot(ca, cb) / (na * nb)))
+
+
+def residual_kernel_similarity(
+    r1: np.ndarray,
+    r2: np.ndarray,
+    v1: np.ndarray | None = None,
+    v2: np.ndarray | None = None,
+) -> float:
+    """Continuous cliff-free 3-channel similarity kernel in [0, 1] over residuals & raw grids (A3).
+
+    Combines three smooth, zero-cliff signals:
+    1. Residual-direction match (`s_res`): catches correlated, smooth, and affine clones while
+       leaving independent physics/ML models unpenalized when their residuals diverge.
+    2. Tight raw-space proximity (`s_prox`): catches near-baseline clones (`climatology +/- 0.02`)
+       whose residuals are pure noise around climatology.
+    3. Denoised i.i.d.-noise detector (`s_iid`): compares 7-point smoothed L1 against raw L1.
+       Independent cell-level Sybil noise (`uniform(-a, a)` for `a=0.02..0.06` or `sign +/-0.03`)
+       cancels under smoothing (`sm_l1/raw_l1 ~ 0.35-0.55`), whereas genuinely distinct physics/ML
+       models disagree spatially (`sm_l1/raw_l1 ~ 0.71-0.91`), yielding sharp Sybil rejection with
+       low honest false-positive rates.
     """
-    res_l1 = float(np.mean(np.abs(r1 - r2)))
-    c1 = r1 - float(np.mean(r1))
-    c2 = r2 - float(np.mean(r2))
-    n1 = float(np.linalg.norm(c1))
-    n2 = float(np.linalg.norm(c2))
-    if n1 < 1e-9 and n2 < 1e-9:
-        cos_sim = 1.0
-    elif n1 < 1e-9 or n2 < 1e-9:
-        cos_sim = 0.0
-    else:
-        cos_sim = max(0.0, float(np.dot(c1, c2) / (n1 * n2)))
+    raw_a = v1 if v1 is not None else r1
+    raw_b = v2 if v2 is not None else r2
+    l1 = float(np.mean(np.abs(raw_a - raw_b)))
+    if l1 <= EXACT_CLONE_L1_THRESHOLD:
+        return 1.0
 
-    rbf_l1 = math.exp(-res_l1 / 0.055)
-    cos_decay = cos_sim * math.exp(-res_l1 / 0.16)
-    return float(max(0.0, min(1.0, 0.35 * rbf_l1 + 0.65 * cos_decay)))
+    vcos = _centered_cos_pos(raw_a, raw_b)
+    rcos = _centered_cos_pos(r1, r2)
+
+    sv_a = _smooth_1d(raw_a, CLUSTER_IID_SMOOTH_K)
+    sv_b = _smooth_1d(raw_b, CLUSTER_IID_SMOOTH_K)
+    sm_l1 = float(np.mean(np.abs(sv_a - sv_b)))
+    sm_vcos = _centered_cos_pos(sv_a, sv_b)
+    noise_ratio = sm_l1 / max(l1, 1e-9)
+
+    s_res = max(0.0, min(1.0, (rcos - CLUSTER_RESIDUAL_COS_FLOOR) / CLUSTER_RESIDUAL_COS_SPAN)) * math.exp(
+        -sm_l1 / CLUSTER_L1_DECAY_SCALE
+    )
+    s_prox = math.exp(-((l1 / CLUSTER_PROX_L1_SCALE) ** 2)) * max(
+        0.0, min(1.0, (vcos - CLUSTER_PROX_VCOS_FLOOR) / CLUSTER_PROX_VCOS_SPAN)
+    )
+    w_iid = max(0.0, min(1.0, (CLUSTER_IID_RATIO_CEIL - noise_ratio) / CLUSTER_IID_RATIO_SPAN))
+    s_iid = (
+        w_iid
+        * math.exp(-((sm_l1 / CLUSTER_IID_SM_L1_SCALE) ** 2))
+        * max(0.0, min(1.0, (sm_vcos - CLUSTER_IID_VCOS_FLOOR) / CLUSTER_IID_VCOS_SPAN))
+    )
+    return float(max(0.0, min(1.0, max(s_res, s_prox, s_iid))))
 
 
 def compute_anti_copy_multipliers(
@@ -237,7 +310,15 @@ def compute_anti_copy_multipliers(
     baseline_vector: np.ndarray | None = None,
     arrival_times_ms: list[float] | None = None,
 ) -> list[tuple[float, bool, bool]]:
-    """Structural cluster-sharing anti-Sybil & arrival-ordered copycat defense (A3 + A4).
+    """Continuous cliff-free anti-Sybil & soft arrival-ordered cluster sharing (A3 + A4).
+
+    Properties:
+    - ZERO threshold cliff: partial cluster mass continuously scales `mult = 1 / cluster_mass^2`.
+    - Exact simultaneous clones (`k` copies within `window_ms`) automatically get exact `1 / k^2`.
+    - Noisy clones (`a = 0.02..0.06`), sign-pattern clones, and climatology clones share ~1 miner
+      worth of cluster credit regardless of `k = 4` or `k = 8` (never jumping back to `k`).
+    - NO hard-zero on delayed identical submissions (`> window_ms`): later arrivals receive a
+      smoothly smaller share of cluster credit while originators (`dt < -window_ms`) keep full credit.
 
     Returns list of (multiplier, sybil_flag, copycat_flag) aligned with inputs.
     """
@@ -251,67 +332,50 @@ def compute_anti_copy_multipliers(
         for v in roi_vectors
     ]
 
-    exact_sim = [[0.0] * m for _ in range(m)]
-    l1_mat = [[0.0] * m for _ in range(m)]
     kern_mat = [[0.0] * m for _ in range(m)]
     for i in range(m):
-        exact_sim[i][i] = 1.0
         kern_mat[i][i] = 1.0
         for j in range(i + 1, m):
             s = pairwise_similarity(roi_vectors[i], roi_vectors[j])
             d = float(np.mean(np.abs(roi_vectors[i] - roi_vectors[j])))
-            k_val = residual_kernel_similarity(residuals[i], residuals[j])
-            exact_sim[i][j] = exact_sim[j][i] = s
-            l1_mat[i][j] = l1_mat[j][i] = d
+            if d <= EXACT_CLONE_L1_THRESHOLD or (s >= max(threshold, EXACT_CLONE_SIM_THRESHOLD) and d <= 0.015):
+                k_val = 1.0
+            else:
+                k_val = residual_kernel_similarity(residuals[i], residuals[j], roi_vectors[i], roi_vectors[j])
             kern_mat[i][j] = kern_mat[j][i] = k_val
 
     results: list[tuple[float, bool, bool]] = []
     for i in range(m):
-        earlier_exact = 0
-        simultaneous_exact = 0
         cluster_mass = 1.0
-        noisy_peers = 0
+        late_clone_mass = 0.0
 
         for j in range(m):
             if i == j:
                 continue
-            is_exact = (exact_sim[i][j] >= max(threshold, EXACT_CLONE_SIM_THRESHOLD)) or (
-                l1_mat[i][j] <= EXACT_CLONE_L1_THRESHOLD
-            )
+            k_val = kern_mat[i][j]
+            if k_val <= 1e-6:
+                continue
             dt = timings[i] - timings[j]
-            if is_exact:
-                if dt > window_ms:
-                    earlier_exact += 1
-                elif abs(dt) <= window_ms:
-                    simultaneous_exact += 1
-                    cluster_mass += 1.0
-                # If dt < -window_ms, peer j arrived much LATER than i and is zeroed as a delayed copycat;
-                # never penalize the earlier originator i for a copycat stealing its forecast later.
+            if dt < -window_ms:
+                # Peer j arrived much later than i -> protect originator i from copycat dilution
+                w_arr = 0.0
+            elif dt > window_ms:
+                # i arrived later than similar peer j -> soft arrival penalty, NEVER hard-zero (A4)
+                w_arr = 1.0 + min(LATE_ARRIVAL_MAX_PENALTY, (dt - window_ms) / LATE_ARRIVAL_RAMP_MS)
+                late_clone_mass += k_val
             else:
-                k_val = kern_mat[i][j]
-                if k_val >= 0.73:
-                    # High residual-kernel similarity -> soft cluster sharing (catches noise/shift/affine/shrink clones)
-                    cluster_mass += k_val
-                    noisy_peers += 1
-                elif k_val >= CLUSTER_KERNEL_FLOOR:
-                    eff_k = (k_val - CLUSTER_KERNEL_FLOOR) / (0.73 - CLUSTER_KERNEL_FLOOR)
-                    cluster_mass += 0.10 * eff_k
+                w_arr = 1.0
+            cluster_mass += w_arr * k_val
 
-        if earlier_exact > 0:
-            results.append((0.0, False, True))
-        elif simultaneous_exact > 0 and noisy_peers == 0 and abs(cluster_mass - (1 + simultaneous_exact)) < 0.25:
-            k = 1 + simultaneous_exact
-            results.append((1.0 / (k * k), True, False))
-        elif noisy_peers > 0 or simultaneous_exact > 0:
-            mult = 1.0 / (cluster_mass ** 1.35)
-            results.append((float(min(1.0, mult)), True, False))
-        else:
-            results.append((1.0, False, False))
+        mult = float(min(1.0, 1.0 / (cluster_mass ** 2)))
+        copycat_flag = late_clone_mass >= 0.85
+        sybil_flag = (not copycat_flag) and (cluster_mass > 1.35)
+        results.append((mult, sybil_flag, copycat_flag))
     return results
 
 
 def _weighted_median_grid(stacked: np.ndarray, weights: np.ndarray) -> np.ndarray:
-    """Compute exact per-cell weighted median across M miner grids of shape (M, N, N)."""
+    """Compute exact per-cell weighted median across M grids of shape (M, N, N)."""
     m, h, w = stacked.shape
     flat = stacked.reshape(m, -1)
     order = np.argsort(flat, axis=0)
@@ -332,7 +396,16 @@ def build_consensus_grid(
     max_miner_weight: float = CONSENSUS_MAX_MINER_WEIGHT,
     p_max: float = CONSENSUS_P_MAX,
 ) -> list[list[float]]:
-    """Compute robust Reputation-Weighted Consensus Ensemble grid (A5 + B-08 + B-12)."""
+    """Compute robust Reputation-Weighted Consensus Ensemble grid (A5 + B-08 + B-12).
+
+    Hardening invariants:
+    - Cold-start (no weighted valid miners) -> calibrated 4-bin climatology baseline.
+    - Probability clip `[0.0, p_max]` enforced for ALL counts including single-miner consensus.
+    - Anti-Sybil cluster discounting applied to consensus weights before aggregation so 3 identical
+      all-ones Sybils cannot outvote honest miners in the weighted median.
+    - Non-lifting weight cap: capping a dominant miner NEVER lifts a tiny (`w=0.01`) miner's weight;
+      capped excess weight anchors to calibrated climatology baseline instead.
+    """
     if not forecasts:
         if fire_grid_t0 is not None:
             base = compute_climatology_baseline(fire_grid_t0, elevation_grid, distance_rates)
@@ -344,6 +417,7 @@ def build_consensus_grid(
 
     valid_grids: list[np.ndarray] = []
     valid_weights: list[float] = []
+    valid_timings: list[float] = []
     for f in forecasts:
         w = max(0.0, float(reputation_weights.get(f.uid, 0.0)))
         if w <= 1e-12:
@@ -353,39 +427,76 @@ def build_consensus_grid(
             continue
         valid_grids.append(arr)
         valid_weights.append(w)
+        valid_timings.append(float(f.arrival_ms if f.arrival_ms is not None else f.latency_ms))
 
-    # Cold-start: zero trusted reputation -> return calibrated climatology baseline (never uniform!)
+    base_grid = (
+        compute_climatology_baseline(fire_grid_t0, elevation_grid, distance_rates)
+        if fire_grid_t0 is not None
+        else None
+    )
+
+    # Cold-start: zero trusted reputation -> return calibrated climatology baseline
     if not valid_grids:
-        if fire_grid_t0 is not None:
-            base = compute_climatology_baseline(fire_grid_t0, elevation_grid, distance_rates)
-            return [[round(float(base[y, x]), 4) for x in range(n)] for y in range(n)]
+        if base_grid is not None:
+            return [[round(float(base_grid[y, x]), 4) for x in range(n)] for y in range(n)]
         return [[0.0 for _ in range(n)] for _ in range(n)]
 
+    # Always clip ALL miner grids (including single-miner consensus) to [0.0, p_max]
+    stacked = np.array([np.clip(g, 0.0, float(p_max)) for g in valid_grids], dtype=np.float64)
     w_arr = np.asarray(valid_weights, dtype=np.float64)
-    w_arr = w_arr / float(np.sum(w_arr))
 
-    # Enforce per-miner weight cap when >= 2 weighted miners participate
+    # Sybil-proof consensus weight discounting: cluster-identical forecasts share weight (~1/k^2)
+    # so 3 identical all-ones Sybils cannot hijack the weighted median!
+    if len(valid_grids) >= 2:
+        if fire_grid_t0 is not None:
+            roi = compute_burnable_roi_mask(fire_grid_t0, elevation_grid)
+            vecs = [g[roi] for g in stacked]
+            bvec = base_grid[roi] if base_grid is not None else None
+        else:
+            vecs = [g.reshape(-1) for g in stacked]
+            bvec = None
+        # Use simultaneous timing (0.0) in consensus so identical Sybils are discounted symmetrically
+        ac_cons = compute_anti_copy_multipliers(vecs, [0.0] * len(vecs), baseline_vector=bvec)
+        ac_factors = np.array([m for m, _, _ in ac_cons], dtype=np.float64)
+        w_arr = w_arr * ac_factors
+
+    w_sum = float(np.sum(w_arr))
+    if w_sum <= 1e-12:
+        if base_grid is not None:
+            return [[round(float(base_grid[y, x]), 4) for x in range(n)] for y in range(n)]
+        return [[0.0 for _ in range(n)] for _ in range(n)]
+    w_arr = w_arr / w_sum
+
+    # Non-lifting per-miner cap: cap ONLY cuts down > max_miner_weight; excess anchors to climatology
+    # (NEVER redistributes excess to lift a tiny w=0.01 attacker to 0.50!).
+    anchor_weight = 0.0
     if len(valid_grids) >= 2 and 0.0 < max_miner_weight < 1.0:
-        cap = max(max_miner_weight, 1.0 / len(valid_grids))
-        for _ in range(8):
-            excess = np.maximum(0.0, w_arr - cap)
-            if float(np.sum(excess)) <= 1e-12:
-                break
-            w_arr = np.minimum(w_arr, cap)
-            room = np.maximum(0.0, cap - w_arr)
-            room_sum = float(np.sum(room))
-            if room_sum <= 1e-12:
-                break
-            w_arr += room * (float(np.sum(excess)) / room_sum)
-        w_arr = w_arr / float(np.sum(w_arr))
-
-    clip_hi = 1.0 if len(valid_grids) == 1 else float(p_max)
-    stacked = np.array([np.clip(g, 0.0, clip_hi) for g in valid_grids], dtype=np.float64)
+        w_capped = np.minimum(w_arr, float(max_miner_weight))
+        excess = max(0.0, 1.0 - float(np.sum(w_capped)))
+        if excess > 1e-12:
+            if base_grid is not None:
+                w_arr = w_capped
+                anchor_weight = excess
+            else:
+                # Without fire_grid_t0, preserve original ratios rather than lifting tiny weights
+                w_arr = w_arr / float(np.sum(w_arr))
+        else:
+            w_arr = w_capped
 
     if len(valid_grids) >= 3:
-        ensemble = _weighted_median_grid(stacked, w_arr)
-    else:
+        if anchor_weight > 1e-12 and base_grid is not None:
+            med_stack = np.concatenate([stacked, np.clip(base_grid, 0.0, float(p_max))[None, :, :]], axis=0)
+            med_w = np.concatenate([w_arr, np.array([anchor_weight], dtype=np.float64)])
+            med_w = med_w / float(np.sum(med_w))
+            ensemble = _weighted_median_grid(med_stack, med_w)
+        else:
+            ensemble = _weighted_median_grid(stacked, w_arr / float(np.sum(w_arr)))
+    elif len(valid_grids) == 2:
         ensemble = np.tensordot(w_arr, stacked, axes=(0, 0))
+        if anchor_weight > 1e-12 and base_grid is not None:
+            ensemble = ensemble + anchor_weight * np.clip(base_grid, 0.0, float(p_max))
+    else:
+        ensemble = stacked[0]
 
     if fire_grid_t0 is not None and elevation_grid is not None:
         land = compute_land_mask(fire_grid_t0, elevation_grid)
@@ -453,11 +564,18 @@ def settle_round(
     pooled_stats: dict[int, dict[str, float]] | None = None,
     miner_round_counts: dict[int, int] | None = None,
     expected_uids: Sequence[int] | None = None,
+    expected_miner_meta: dict[int, tuple[str, str, str]] | None = None,
     cloud_data_status: str | None = None,
     commit_block_estimated: bool = False,
     settlement_mode: str = "pre_committed",
+    reward_enabled: bool = True,
+    min_probation_rounds: int | None = None,
 ) -> tuple[RoundSettlement, dict[int, float]]:
-    """Evaluate all miner forecasts against NASA VIIRS T1 truth using strictly proper linear pooled scoring."""
+    """Evaluate all miner forecasts against NASA VIIRS T1 truth using strictly proper linear pooled scoring.
+
+    Voided rounds (cloud > 85%, cloud_data_status=='unknown', empty ROI, or zero thermal delta)
+    intentionally freeze prior EMA scores unchanged so satellite occlusion never penalizes miners.
+    """
     n = int(challenge.grid_size)
     g0 = _validate_grid_array(challenge.fire_grid_t0, n)
     g1 = _validate_grid_array(ground_truth_grid_t1, n)
@@ -466,13 +584,13 @@ def settle_round(
     if g1 is None:
         raise ValueError(f"Invalid ground_truth_grid_t1 shape or non-finite values (expected {n}x{n})")
 
-    # B-08: Reject duplicate UIDs deterministically before scoring
+    # §2.11: Handle duplicate UIDs per-miner (drop duplicate entries deterministically; never crash the whole round!)
     seen_uids: set[int] = set()
     unique_forecasts: list[MinerForecast] = []
     for f in forecasts:
         uid_int = int(f.uid)
         if uid_int in seen_uids:
-            raise ValueError(f"Duplicate UID {uid_int} in forecasts for round {challenge.round_id}")
+            continue
         seen_uids.add(uid_int)
         unique_forecasts.append(f)
 
@@ -548,7 +666,7 @@ def settle_round(
 
     y_roi = g1[roi_mask]
 
-    # A1: Calibrated distance-binned climatology baseline over burnable land ROI
+    # A1: Calibrated 4-bin radial distance climatology baseline over burnable land ROI
     clim_grid = compute_climatology_baseline(
         challenge.fire_grid_t0, challenge.elevation_grid or None, distance_rates
     )
@@ -559,7 +677,7 @@ def settle_round(
     cons_brier, _, _ = brier_and_logloss(cons_roi, y_roi)
     cons_skill = (base_brier - cons_brier) / max(base_brier, BRIER_DENOM_FLOOR)
 
-    # B-08: Validate every forecast grid individually; invalid grids earn 0.0 without crashing settlement
+    # B-08: Validate every forecast grid individually; invalid grids earn 0.0 score & 0.0 round weight
     valid_indices: list[int] = []
     valid_roi_vecs: list[np.ndarray] = []
     valid_latencies: list[float] = []
@@ -586,31 +704,41 @@ def settle_round(
     }
 
     updated_ema = dict(prior_ema_scores)
-    # A5: Decay EMA for absent miners on non-void rounds
     present_uids = {int(f.uid) for f in unique_forecasts}
     all_tracked_uids = set(updated_ema.keys()) | set(int(u) for u in (expected_uids or []))
-    for uid in all_tracked_uids:
-        if uid not in present_uids and uid in updated_ema:
-            decayed = float(updated_ema[uid]) * EMA_ABSENT_DECAY
-            updated_ema[uid] = 0.0 if decayed < 1e-5 else decayed
-            if pooled_stats is not None and uid in pooled_stats:
-                for k in ("proper_gain_sum", "base_proper_sum", "brier_gain_sum", "base_brier_sum"):
-                    pooled_stats[uid][k] = pooled_stats[uid].get(k, 0.0) * EMA_ABSENT_DECAY
+    if reward_enabled:
+        # A5: Decay EMA for absent miners on non-void rewarded rounds
+        for uid in all_tracked_uids:
+            if uid not in present_uids and uid in updated_ema:
+                decayed = float(updated_ema[uid]) * EMA_ABSENT_DECAY
+                updated_ema[uid] = 0.0 if decayed < 1e-5 else decayed
+                if pooled_stats is not None and uid in pooled_stats:
+                    for k in ("proper_gain_sum", "base_proper_sum", "brier_gain_sum", "base_brier_sum"):
+                        pooled_stats[uid][k] = pooled_stats[uid].get(k, 0.0) * EMA_ABSENT_DECAY
 
+    probation_target = (
+        int(min_probation_rounds)
+        if min_probation_rounds is not None
+        else (NEWCOMER_PROBATION_ROUNDS if (miner_round_counts is not None or pooled_stats is not None) else 1)
+    )
+
+    invalid_uids: set[int] = set()
     raw_round_scores: list[tuple[MinerForecast, float, float, float, float, float, float, bool, bool, float]] = []
 
     for idx, f in enumerate(unique_forecasts):
         uid = int(f.uid)
         arr = grid_arrays[idx]
-        if miner_round_counts is not None:
+        if reward_enabled and miner_round_counts is not None:
             miner_round_counts[uid] = int(miner_round_counts.get(uid, 0)) + 1
         rounds_seen = int(miner_round_counts.get(uid, 1)) if miner_round_counts is not None else 1
 
         if arr is None:
-            prev_ema = max(0.0, float(updated_ema.get(uid, 0.0)))
-            updated_ema[uid] = (1.0 - EMA_ALPHA) * prev_ema
-            if updated_ema[uid] < 1e-4:
-                updated_ema[uid] = 0.0
+            invalid_uids.add(uid)
+            if reward_enabled:
+                prev_ema = max(0.0, float(updated_ema.get(uid, 0.0)))
+                updated_ema[uid] = EMA_COLLAPSE_KEEP * prev_ema
+                if updated_ema[uid] < 1e-4:
+                    updated_ema[uid] = 0.0
             raw_round_scores.append((f, 1.0, 10.0, 1.0, -1.0, 0.0, 0.0, False, False, 0.0))
             continue
 
@@ -626,9 +754,16 @@ def settle_round(
 
         denom_proper = max(base_proper, LOSS_DENOM_FLOOR)
         denom_brier = max(base_brier, BRIER_DENOM_FLOOR)
-        round_brier_skill = brier_gain / denom_brier
+        round_proper_skill = proper_gain / denom_proper
 
         credit_mult = t_mult * ac_mult
+
+        if not reward_enabled:
+            # Historical bootstrap / diagnostic settlement: compute honest metrics, ZERO reward/EMA change (B-01)
+            raw_round_scores.append(
+                (f, brier, logloss, proper_loss, round_proper_skill, t_mult, ac_mult, sybil_flag, copycat_flag, 0.0)
+            )
+            continue
 
         if pooled_stats is not None:
             ps = pooled_stats.setdefault(
@@ -639,34 +774,70 @@ def settle_round(
                     "brier_gain_sum": 0.0,
                     "base_brier_sum": 0.0,
                     "credit_mult_sum": 0.0,
+                    "credit_weight_sum": 0.0,
+                    "recent_gain_ema": 0.0,
+                    "recent_base_ema": 0.0,
                     "rounds": 0.0,
                 },
             )
-            ps["proper_gain_sum"] += proper_gain
-            ps["base_proper_sum"] += denom_proper
-            ps["brier_gain_sum"] += brier_gain
-            ps["base_brier_sum"] += denom_brier
-            ps["credit_mult_sum"] = ps.get("credit_mult_sum", 0.0) + credit_mult
-            ps["rounds"] += 1.0
+            # Linear pooling across history + fast-adapting recent proper-loss EMA (stops reputation banking)
+            ps["proper_gain_sum"] = ps.get("proper_gain_sum", 0.0) * EMA_POOLED_DECAY + proper_gain
+            ps["base_proper_sum"] = ps.get("base_proper_sum", 0.0) * EMA_POOLED_DECAY + denom_proper
+            ps["brier_gain_sum"] = ps.get("brier_gain_sum", 0.0) * EMA_POOLED_DECAY + brier_gain
+            ps["base_brier_sum"] = ps.get("base_brier_sum", 0.0) * EMA_POOLED_DECAY + denom_brier
+            ps["credit_mult_sum"] = ps.get("credit_mult_sum", 0.0) * EMA_POOLED_DECAY + credit_mult
+            ps["credit_weight_sum"] = ps.get("credit_weight_sum", 0.0) * EMA_POOLED_DECAY + 1.0
+            ps["recent_gain_ema"] = ps.get("recent_gain_ema", 0.0) * 0.75 + proper_gain
+            ps["recent_base_ema"] = ps.get("recent_base_ema", 0.0) * 0.75 + denom_proper
+            ps["rounds"] = ps.get("rounds", 0.0) + 1.0
+            eff_rounds = int(round(ps["rounds"]))
 
             pooled_eff_skill = ps["proper_gain_sum"] / max(ps["base_proper_sum"], LOSS_DENOM_FLOOR)
-            avg_credit_mult = ps["credit_mult_sum"] / max(ps["rounds"], 1.0)
-            payout_mult = credit_mult if credit_mult <= 0.0 else avg_credit_mult
+            recent_eff_skill = ps["recent_gain_ema"] / max(ps["recent_base_ema"], LOSS_DENOM_FLOOR)
+            avg_credit_mult = ps["credit_mult_sum"] / max(ps["credit_weight_sum"], 1.0)
+            payout_mult = credit_mult if credit_mult <= 0.0 else min(credit_mult, avg_credit_mult)
         else:
-            pooled_eff_skill = proper_gain / denom_proper
+            eff_rounds = rounds_seen
+            pooled_eff_skill = round_proper_skill
+            recent_eff_skill = round_proper_skill
             payout_mult = credit_mult
 
-        if pooled_eff_skill < MIN_SKILL_GATE or credit_mult <= 0.0:
+        in_probation = eff_rounds < probation_target
+        abs_loss_worsening = proper_loss - base_proper
+        is_flat_degenerate = (float(np.std(v_roi)) < 0.015) and (round_proper_skill < 0.0)
+        severe_collapse = (
+            ((round_proper_skill <= EMA_COLLAPSE_SKILL_CUT) and (abs_loss_worsening >= 0.035))
+            or is_flat_degenerate
+        )
+        moderate_collapse = (
+            ((round_proper_skill < EMA_COLLAPSE_SKILL_WARN) and (abs_loss_worsening >= 0.025))
+            or (eff_rounds >= probation_target and recent_eff_skill < -0.15)
+        )
+
+        if in_probation or pooled_eff_skill < MIN_SKILL_GATE or credit_mult <= 0.0 or severe_collapse or moderate_collapse:
             round_score = 0.0
         else:
             round_score = float(pooled_eff_skill * payout_mult)
 
-        # A5: Newcomer starts from prev_ema = 0.0 (never round_score!) and ramps over NEWCOMER_RAMP_ROUNDS
+        # A5 + A2: Newcomer starts from prev_ema = 0.0, zero during probation, ramps post-probation
         is_newcomer = uid not in prior_ema_scores
         prev_ema = 0.0 if is_newcomer else max(0.0, float(updated_ema.get(uid, 0.0)))
-        ramp = min(1.0, rounds_seen / float(NEWCOMER_RAMP_ROUNDS)) if miner_round_counts is not None else 1.0
-        target_score = round_score * ramp
-        new_ema = EMA_ALPHA * target_score + (1.0 - EMA_ALPHA) * prev_ema
+        if in_probation:
+            new_ema = 0.0
+        elif severe_collapse:
+            # Severe collapse or flat degenerate forecast (e.g., switching to uniform 0.02): cut banked EMA
+            new_ema = 0.0
+        elif moderate_collapse:
+            new_ema = prev_ema * EMA_COLLAPSE_KEEP
+        else:
+            post_prob_rounds = max(1, eff_rounds - probation_target + 1)
+            ramp = (
+                min(1.0, post_prob_rounds / float(NEWCOMER_RAMP_ROUNDS))
+                if (miner_round_counts is not None or pooled_stats is not None)
+                else 1.0
+            )
+            target_score = round_score * ramp
+            new_ema = EMA_ALPHA * target_score + (1.0 - EMA_ALPHA) * prev_ema
         if round_score == 0.0 and new_ema < 1e-4:
             new_ema = 0.0
         updated_ema[uid] = new_ema
@@ -677,7 +848,7 @@ def settle_round(
                 brier,
                 logloss,
                 proper_loss,
-                proper_gain / denom_proper,
+                round_proper_skill,
                 t_mult,
                 ac_mult,
                 sybil_flag,
@@ -686,14 +857,24 @@ def settle_round(
             )
         )
 
-    ema_total = sum(max(0.0, float(updated_ema.get(int(f.uid), 0.0))) for f in unique_forecasts)
+    # §2.11: Invalid-grid miners MUST get normalized_weight == 0.0 on this round (never retain 47%!)
+    if reward_enabled:
+        ema_total = sum(
+            max(0.0, float(updated_ema.get(int(f.uid), 0.0)))
+            for f in unique_forecasts
+            if int(f.uid) not in invalid_uids
+        )
+    else:
+        ema_total = 0.0
+
     details: list[MinerScoreDetail] = []
     for f, brier, logloss, proper_loss, proper_skill, t_mult, ac_mult, sybil_flag, copycat_flag, round_score in raw_round_scores:
-        ema_val = max(0.0, float(updated_ema.get(int(f.uid), 0.0)))
-        norm_w = (ema_val / ema_total) if ema_total > 1e-12 else 0.0
+        uid_i = int(f.uid)
+        ema_val = max(0.0, float(updated_ema.get(uid_i, 0.0))) if reward_enabled else 0.0
+        norm_w = (ema_val / ema_total) if (reward_enabled and uid_i not in invalid_uids and ema_total > 1e-12) else 0.0
         details.append(
             MinerScoreDetail(
-                uid=int(f.uid),
+                uid=uid_i,
                 hotkey=f.hotkey,
                 miner_name=f.miner_name,
                 model_family=f.model_family,
@@ -713,6 +894,37 @@ def settle_round(
                 source=f.source,
             )
         )
+
+    # B-02: Emit explicit source='missing' entries for expected registered UIDs that did not respond
+    if expected_uids:
+        meta_map = expected_miner_meta or {}
+        for uid in sorted(set(int(u) for u in expected_uids)):
+            if uid in present_uids:
+                continue
+            hk, mname, mfam = meta_map.get(uid, ("", f"Miner-{uid}", "Registered Miner"))
+            ema_val = max(0.0, float(updated_ema.get(uid, 0.0))) if reward_enabled else 0.0
+            details.append(
+                MinerScoreDetail(
+                    uid=uid,
+                    hotkey=hk,
+                    miner_name=mname,
+                    model_family=mfam,
+                    brier_score=1.0,
+                    log_loss=10.0,
+                    proper_loss=1.0,
+                    skill_vs_static=-1.0,
+                    timeliness_mult=0.0,
+                    anti_copy_mult=0.0,
+                    sybil_flag=False,
+                    copycat_flag=False,
+                    final_round_score=0.0,
+                    ema_score=ema_val,
+                    normalized_weight=0.0,
+                    latency_ms=LATENCY_HARD_MS,
+                    commitment_hash="",
+                    source="missing",
+                )
+            )
 
     settlement = RoundSettlement(
         round_id=challenge.round_id,
