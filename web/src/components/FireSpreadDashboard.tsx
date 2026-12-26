@@ -366,6 +366,7 @@ export default function FireSpreadDashboard() {
                 onToggleVisualStyle={setVisualStyle}
                 selectedLive={selectedLive}
                 selectedAudit={selectedAudit}
+                fireSheetOpen={fireSheetOpen}
                 activeProbGrid={activeProbGrid}
                 auditReveal={auditReveal}
                 onSelectLive={handleOpenLiveFire}

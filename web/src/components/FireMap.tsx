@@ -13,6 +13,7 @@ interface FireMapProps {
   onToggleVisualStyle: (style: "smooth" | "grid") => void;
   selectedLive: LiveForecast | null;
   selectedAudit: VerifiedRound | null;
+  fireSheetOpen: boolean;
   activeProbGrid: number[][] | null;
   auditReveal: number; // 0 = AI prediction before, 100 = full actual NASA fire 12h later
   onSelectLive: (item: LiveForecast) => void;
@@ -46,6 +47,22 @@ export function shortPlaceLabel(item: LiveForecast | VerifiedRound): string {
   const idx = raw.indexOf(" (");
   if (idx > 0) return raw.slice(0, idx);
   return raw.length > 22 ? `${raw.slice(0, 20)}…` : raw;
+}
+
+function formatMapUpdatedAgo(iso: string): string {
+  const diffMin = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  if (diffMin < 60) return `Updated ${diffMin} minutes ago`;
+  const hrs = Math.round(diffMin / 60);
+  if (hrs === 1) return "Updated 1 hour ago";
+  if (hrs < 24) return `Updated ${hrs} hours ago`;
+  const days = Math.round(hrs / 24);
+  return days === 1 ? "Updated 1 day ago" : `Updated ${days} days ago`;
+}
+
+function fireSeverityTitle(level?: LiveForecast["risk_level"]): string {
+  if (level === "EXTREME") return "Severe fire";
+  if (level === "HIGH") return "Active fire";
+  return "Localized fire";
 }
 
 function buildGridGeoJSON(
@@ -196,6 +213,7 @@ export default function FireMap({
   onToggleVisualStyle,
   selectedLive,
   selectedAudit,
+  fireSheetOpen,
   activeProbGrid,
   auditReveal,
   onSelectLive,
@@ -691,25 +709,70 @@ export default function FireMap({
         mapMode === "live"
           ? selectedLive?.cluster_id === item.cluster_id
           : selectedAudit?.round_id === (item as VerifiedRound).round_id;
+      const showGoogleStyleCallout = isSelected && fireSheetOpen;
 
       const el = document.createElement("button");
       el.type = "button";
-      el.className = `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-md backdrop-blur-md transition-all cursor-pointer ${
-        isSelected
-          ? "border-white/70 bg-zinc-950/90 text-white scale-105"
-          : "border-white/15 bg-zinc-950/75 text-zinc-200 hover:border-white/40 hover:text-white"
-      }`;
 
-      const dot = document.createElement("span");
-      dot.className = `h-2 w-2 rounded-full ${
-        mapMode === "audit" ? "bg-emerald-400" : "bg-red-500 ember-pulse"
-      }`;
+      if (showGoogleStyleCallout) {
+        // Exact Google Maps wildfire callout: circular flame icon + floating halo-outlined text
+        el.className = "flex items-center gap-2 text-left cursor-pointer select-none";
 
-      const label = document.createElement("span");
-      label.textContent = shortPlaceLabel(item);
+        const badge = document.createElement("span");
+        badge.className =
+          mapMode === "audit"
+            ? "flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 border-zinc-900 bg-emerald-100 shadow-lg"
+            : "flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 border-zinc-900 bg-rose-100 shadow-lg";
+        badge.innerHTML =
+          mapMode === "audit"
+            ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="h-4 w-4 fill-emerald-700"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm-1 14.5l-3.5-3.5 1.41-1.41L11 13.67l4.59-4.59L17 10.5 11 16.5z"/></svg>`
+            : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="h-4 w-4 fill-zinc-900"><path d="M13.5 0.67s0.74 2.65 0.74 4.8c0 2.06-1.35 3.73-3.41 3.73-2.07 0-3.63-1.67-3.63-3.73l0.03-0.36C5.21 7.51 4 10.62 4 14c0 4.42 3.58 8 8 8s8-3.58 8-8C20 8.61 17.41 3.8 13.5 0.67zM11.71 19c-1.78 0-3.22-1.4-3.22-3.14 0-1.62 1.05-2.76 2.81-3.12 1.77-0.36 3.6-1.21 4.62-2.58 0.39 1.29 0.59 2.65 0.59 4.04 0 2.65-2.15 4.8-4.8 4.8z"/></svg>`;
 
-      el.appendChild(dot);
-      el.appendChild(label);
+        const textWrap = document.createElement("div");
+        textWrap.className = "leading-tight";
+        textWrap.style.textShadow =
+          "0 1px 3px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.95), 1px 1px 0 rgba(0,0,0,0.9), -1px -1px 0 rgba(0,0,0,0.9)";
+
+        const titleEl = document.createElement("div");
+        titleEl.className = "text-[12px] font-bold text-white";
+        titleEl.textContent =
+          mapMode === "live"
+            ? fireSeverityTitle((item as LiveForecast).risk_level)
+            : "Verified by NASA";
+
+        const sub1 = document.createElement("div");
+        sub1.className = "text-[10.5px] font-medium text-zinc-100";
+        sub1.textContent = mapMode === "live" ? "Estimated fire area ·" : "Actual NASA burn ·";
+
+        const sub2 = document.createElement("div");
+        sub2.className = "text-[10.5px] font-medium text-zinc-100";
+        sub2.textContent = formatMapUpdatedAgo(
+          mapMode === "live" ? item.t0_utc : (item as VerifiedRound).t1_utc
+        );
+
+        textWrap.appendChild(titleEl);
+        textWrap.appendChild(sub1);
+        textWrap.appendChild(sub2);
+        el.appendChild(badge);
+        el.appendChild(textWrap);
+      } else {
+        el.className = `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-md backdrop-blur-md transition-all cursor-pointer ${
+          isSelected
+            ? "border-white/70 bg-zinc-950/90 text-white scale-105"
+            : "border-white/15 bg-zinc-950/75 text-zinc-200 hover:border-white/40 hover:text-white"
+        }`;
+
+        const dot = document.createElement("span");
+        dot.className = `h-2 w-2 rounded-full ${
+          mapMode === "audit" ? "bg-emerald-400" : "bg-red-500 ember-pulse"
+        }`;
+
+        const label = document.createElement("span");
+        label.textContent = shortPlaceLabel(item);
+
+        el.appendChild(dot);
+        el.appendChild(label);
+      }
 
       el.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -735,14 +798,23 @@ export default function FireMap({
 
       const marker = new maplibregl.Marker({
         element: el,
-        anchor: "bottom",
-        offset: isSelected ? [0, -26] : [0, -6],
+        anchor: showGoogleStyleCallout ? "left" : "bottom",
+        offset: showGoogleStyleCallout ? [-14, 0] : isSelected ? [0, -26] : [0, -6],
       })
         .setLngLat([item.center_lon, item.center_lat])
         .addTo(map);
       markersRef.current.push(marker);
     });
-  }, [liveForecasts, verifiedRounds, mapMode, selectedLive, selectedAudit, onSelectLive, onSelectAudit]);
+  }, [
+    liveForecasts,
+    verifiedRounds,
+    mapMode,
+    selectedLive,
+    selectedAudit,
+    fireSheetOpen,
+    onSelectLive,
+    onSelectAudit,
+  ]);
 
   const handleResetOverview = () => {
     const map = mapRef.current;
