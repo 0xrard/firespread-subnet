@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  ArrowLeft,
   ChevronDown,
   ChevronUp,
   CloudRain,
@@ -161,7 +162,7 @@ export default function FireSpreadDashboard() {
     setSheetDragY(0);
     setFireSheetOpen(true);
     setFocusTrigger((n) => n + 1);
-    if (fromList) {
+    if (fromList && typeof window !== "undefined" && window.innerWidth < 1024) {
       setShowFireList(false);
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
@@ -172,7 +173,7 @@ export default function FireSpreadDashboard() {
     setSheetDragY(0);
     setFireSheetOpen(true);
     setFocusTrigger((n) => n + 1);
-    if (fromList) {
+    if (fromList && typeof window !== "undefined" && window.innerWidth < 1024) {
       setShowFireList(false);
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
@@ -183,6 +184,14 @@ export default function FireSpreadDashboard() {
     setSheetDragY(0);
     setShow24hWeather(false);
   }, []);
+
+  // On Mobile (< 1024px), panning/clicking the map dismisses the floating bottom sheet;
+  // on Desktop (>= 1024px), the detail inspector is cleanly docked in the right sidebar so map exploration stays uninterrupted.
+  const handleMapDismissSheet = useCallback(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      handleCloseSheet();
+    }
+  }, [handleCloseSheet]);
 
   const handleSheetTouchStart = (e: React.TouchEvent) => {
     if ((sheetScrollRef.current?.scrollTop ?? 0) > 2) {
@@ -255,6 +264,15 @@ export default function FireSpreadDashboard() {
     return () => clearInterval(timer);
   }, [fetchLatest]);
 
+  useEffect(() => {
+    if (!fireSheetOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") handleCloseSheet();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fireSheetOpen, handleCloseSheet]);
+
   const activeProbGrid = useMemo(() => {
     if (mapMode === "audit") {
       return selectedAudit?.consensus_prob_grid ?? null;
@@ -302,11 +320,235 @@ export default function FireSpreadDashboard() {
   };
 
   const liveRisk = selectedLive ? riskHeadline(selectedLive.risk_level) : null;
+  const hasFireDetail =
+    (mapMode === "live" && Boolean(selectedLive && liveRisk)) ||
+    (mapMode === "audit" && Boolean(selectedAudit));
+
+  const fireDetailContent =
+    mapMode === "live" && selectedLive && liveRisk ? (
+      <div>
+        {/* Header matching Google Maps Wildfire Sheet */}
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-600 text-white shadow-sm">
+            <Flame className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h3 className="text-lg font-bold tracking-tight text-white">{liveRisk.title}</h3>
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${liveRisk.badge}`}>
+                {selectedLive.risk_level}
+              </span>
+            </div>
+            <p className="text-xs text-zinc-300">{liveRisk.subtitle}</p>
+          </div>
+        </div>
+
+        {/* Google-Maps-style compact status strip */}
+        <div className="mt-3 flex items-center gap-3 rounded-xl bg-white/5 px-3 py-2 text-xs text-zinc-200">
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full border border-yellow-300 bg-red-500/85" />
+            Active now
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-full border border-dashed border-amber-400 bg-orange-600/50" />
+            Next 12h spread
+          </span>
+        </div>
+
+        {/* Location, Satellite Source & Estimated Area */}
+        <div className="mt-3">
+          <div className="text-sm font-semibold text-white">
+            {selectedLive.location_name || selectedLive.region}
+          </div>
+          <div className="text-xs text-zinc-400 tabular-nums">
+            From NASA VIIRS satellites · {selectedLive.active_pixel_count} hotspots detected
+          </div>
+          {(() => {
+            const area = estimateAreaStats(selectedLive.fire_grid_t0, activeProbGrid);
+            return (
+              <div className="mt-1.5 text-xs font-medium text-zinc-200 tabular-nums">
+                Active front ~{area.activeKm2} km² ·{" "}
+                <span className="text-orange-300">
+                  12h spread risk ~{area.riskKm2} km² (~{area.riskAcres.toLocaleString("en-US")} acres)
+                </span>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Clean 3-Stat Plain Strip */}
+        <div className="mt-3.5 grid grid-cols-3 divide-x divide-white/8 border-y border-white/8 py-2.5 text-center tabular-nums">
+          <div>
+            <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
+              <Wind className="h-3 w-3 text-sky-400" /> Wind
+            </div>
+            <div className="mt-0.5 text-sm font-semibold text-white">
+              {degToCompass(selectedLive.weather.wind_to_deg)}{" "}
+              {selectedLive.weather.wind_speed_kmh.toFixed(0)} km/h
+            </div>
+          </div>
+          <div>
+            <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
+              <Thermometer className="h-3 w-3 text-orange-400" /> Temp
+            </div>
+            <div className="mt-0.5 text-sm font-semibold text-white">
+              {selectedLive.weather.temp_c.toFixed(0)}°C
+            </div>
+          </div>
+          <div>
+            <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
+              <Droplets className="h-3 w-3 text-sky-300" /> Rain 24h
+            </div>
+            <div className="mt-0.5 text-sm font-semibold text-white">
+              {selectedLive.weather_outlook
+                ? `${selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm`
+                : `${selectedLive.weather.precip_mm.toFixed(1)} mm`}
+            </div>
+          </div>
+        </div>
+
+        {/* Collapsible 24h Weather Outlook */}
+        {selectedLive.weather_outlook && (
+          <div className="mt-3">
+            <button
+              type="button"
+              onClick={() => setShow24hWeather((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 rounded-xl bg-zinc-900/90 px-3 py-2 text-left text-xs transition hover:bg-zinc-800 cursor-pointer"
+            >
+              <div className="flex items-center gap-2 text-zinc-200">
+                <CloudRain className="h-4 w-4 shrink-0 text-sky-400" />
+                <span>
+                  {selectedLive.weather_outlook.rain_total_24h_mm >= 1.0
+                    ? `Rain expected (${selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm)`
+                    : "Dry next 24h (0 mm rain)"}
+                  {selectedLive.weather_outlook.wind_shift_alert.detected &&
+                    ` · Wind shifts to ${selectedLive.weather_outlook.wind_shift_alert.to_compass} in ~${selectedLive.weather_outlook.wind_shift_alert.at_hour}h`}
+                </span>
+              </div>
+              {show24hWeather ? (
+                <ChevronUp className="h-4 w-4 shrink-0 text-zinc-400" />
+              ) : (
+                <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
+              )}
+            </button>
+
+            {show24hWeather && selectedLive.weather_outlook.steps.length > 0 && (
+              <div className="mt-2.5 space-y-2">
+                <p className="text-xs leading-relaxed text-zinc-300">
+                  {selectedLive.weather_outlook.rain_relief_text}{" "}
+                  {selectedLive.weather_outlook.wind_shift_alert.summary}.
+                </p>
+                <div className="grid grid-cols-4 gap-1.5 tabular-nums">
+                  {selectedLive.weather_outlook.steps.map((step) => {
+                    const hasRain = step.precip_3h_mm >= 0.2;
+                    return (
+                      <div
+                        key={step.offset_h}
+                        className={`rounded-lg px-1.5 py-2 text-center ${
+                          hasRain ? "bg-sky-950/60 ring-1 ring-sky-500/30" : "bg-zinc-900/70"
+                        }`}
+                      >
+                        <div className="text-[11px] text-zinc-400">
+                          {step.offset_h === 0 ? "Now" : `+${step.offset_h}h`}
+                        </div>
+                        <div className="mt-0.5 text-xs font-semibold text-white">
+                          {step.temp_c.toFixed(0)}°
+                        </div>
+                        <div
+                          className={`text-[11px] ${
+                            hasRain ? "font-semibold text-sky-300" : "text-zinc-400"
+                          }`}
+                        >
+                          {hasRain ? `${step.precip_3h_mm.toFixed(1)}mm` : "Dry"}
+                        </div>
+                        <div className="text-[11px] text-zinc-400">
+                          {degToCompass(step.wind_to_deg)} {step.wind_speed_kmh.toFixed(0)}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Native Google-Maps-Style Action Pill */}
+        <div className="mt-3.5 border-t border-white/8 pt-3.5">
+          <a
+            href={googleMapsSatelliteUrl(
+              selectedLive.hotspot_lat ?? selectedLive.center_lat,
+              selectedLive.hotspot_lon ?? selectedLive.center_lon
+            )}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98]"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            Open in Google Maps
+          </a>
+
+          <p className="mt-3 text-xs leading-relaxed text-zinc-400">
+            Experimental AI forecast (1 km grid) — not an official emergency alert. Always follow local fire authority evacuation orders.
+          </p>
+        </div>
+      </div>
+    ) : selectedAudit ? (
+      <div>
+        {/* Verified NASA Proof Sheet */}
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
+            <ShieldCheck className="h-5 w-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h3 className="text-base font-bold text-white">Verified by NASA</h3>
+              <span
+                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                  selectedAudit.consensus_skill_vs_static >= 0
+                    ? "bg-emerald-500/15 text-emerald-300"
+                    : "bg-amber-500/15 text-amber-300"
+                }`}
+              >
+                {selectedAudit.consensus_skill_vs_static >= 0 ? "+" : ""}
+                {Math.round(selectedAudit.consensus_skill_vs_static * 100)}% skill
+              </span>
+            </div>
+            <p className="text-xs text-zinc-300">
+              Checked {selectedAudit.horizon_hours.toFixed(0)}h later against real satellite overpass
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-3">
+          <div className="text-sm font-semibold text-white">
+            {selectedAudit.location_name || selectedAudit.region}
+          </div>
+          <div className="mt-0.5 text-xs text-zinc-400 tabular-nums">
+            Wind {degToCompass(selectedAudit.weather.wind_to_deg)}{" "}
+            {selectedAudit.weather.wind_speed_kmh.toFixed(0)} km/h ·{" "}
+            {selectedAudit.weather.temp_c.toFixed(0)}°C
+          </div>
+        </div>
+
+        <div className="mt-3.5 border-t border-white/8 pt-3.5">
+          <a
+            href={googleMapsSatelliteUrl(selectedAudit.center_lat, selectedAudit.center_lon)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98]"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+            Open in Google Maps
+          </a>
+        </div>
+      </div>
+    ) : null;
 
   return (
     <div className="flex min-h-screen flex-col bg-[#090b10] text-zinc-100">
       {/* Minimal Single-Row Header */}
-      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#090b10]/90 backdrop-blur-xl">
+      <header className="sticky top-0 z-30 border-b border-white/8 bg-[#090b10]/92 backdrop-blur-xl">
         <div className="mx-auto flex max-w-[1520px] items-center justify-between gap-1.5 px-2.5 py-2 sm:gap-2 sm:px-5 sm:py-2.5">
           {/* Brand */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
@@ -316,10 +558,10 @@ export default function FireSpreadDashboard() {
               className="h-7 w-7 shrink-0 rounded-lg object-cover ring-1 ring-white/15 sm:h-8 sm:w-8"
             />
             <div className="leading-tight">
-              <h1 className="whitespace-nowrap text-[13px] font-bold tracking-tight text-white sm:text-base">
+              <h1 className="whitespace-nowrap text-[13px] font-bold tracking-tight text-white sm:text-base lg:text-lg">
                 FireSpread
               </h1>
-              <span className="hidden text-[11px] text-zinc-400 sm:inline">
+              <span className="hidden text-xs text-zinc-400 sm:inline">
                 Australia · NASA Satellite Fire Forecast
               </span>
             </div>
@@ -330,8 +572,8 @@ export default function FireSpreadDashboard() {
             <button
               type="button"
               onClick={() => setMainTab("map")}
-              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition sm:gap-1.5 sm:px-3 sm:py-1.5 cursor-pointer ${
-                mainTab === "map" ? "bg-white text-zinc-950" : "text-zinc-400 hover:text-white"
+              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 cursor-pointer ${
+                mainTab === "map" ? "bg-white text-zinc-950" : "text-zinc-300 hover:text-white"
               }`}
             >
               <Compass className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
@@ -340,8 +582,8 @@ export default function FireSpreadDashboard() {
             <button
               type="button"
               onClick={() => setMainTab("engine")}
-              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition sm:gap-1.5 sm:px-3 sm:py-1.5 cursor-pointer ${
-                mainTab === "engine" ? "bg-white text-zinc-950" : "text-zinc-400 hover:text-white"
+              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 cursor-pointer ${
+                mainTab === "engine" ? "bg-white text-zinc-950" : "text-zinc-300 hover:text-white"
               }`}
             >
               <Activity className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
@@ -350,11 +592,11 @@ export default function FireSpreadDashboard() {
           </nav>
 
           {/* Compact Live NetUID Pill */}
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => setMainTab("engine")}
-              className="hidden items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/25 bg-emerald-950/30 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-950/60 sm:flex cursor-pointer"
+              className="hidden items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/25 bg-emerald-950/35 px-3 py-1.5 text-xs font-medium text-emerald-300 transition hover:bg-emerald-950/65 sm:flex cursor-pointer tabular-nums"
               title="Inspect Bittensor Testnet NetUID 781 metrics"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
@@ -365,7 +607,7 @@ export default function FireSpreadDashboard() {
               onClick={() => fetchLatest(false)}
               disabled={refreshing}
               title="Refresh latest NASA satellite & weather data"
-              className="rounded-full border border-white/10 bg-zinc-900/80 p-1.5 text-zinc-300 transition hover:text-white disabled:opacity-40 cursor-pointer"
+              className="rounded-full border border-white/10 bg-zinc-900/80 p-1.5 text-zinc-300 transition hover:border-white/20 hover:text-white disabled:opacity-40 cursor-pointer"
               aria-label="Refresh"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
@@ -376,10 +618,10 @@ export default function FireSpreadDashboard() {
 
       {/* TAB 1: Citizen-First Clean Fire Map */}
       {mainTab === "map" ? (
-        <main className="mx-auto grid w-full max-w-[1520px] flex-1 grid-cols-1 gap-4 p-3 sm:p-5 lg:grid-cols-12">
-          {/* Left 8 cols: Clean Map + Immediately Attached Controls (Always visible together on mobile!) */}
-          <section className="flex flex-col gap-2.5 lg:col-span-8">
-            <div className="h-[410px] w-full sm:h-[520px] lg:h-[640px]">
+        <main className="mx-auto grid w-full max-w-[1520px] flex-1 grid-cols-1 gap-4 p-3 sm:p-5 lg:grid-cols-12 lg:items-start lg:gap-5">
+          {/* Left 8 cols: Clean Map + Immediately Attached Controls (Fits cleanly above fold on Desktop!) */}
+          <section className="flex flex-col gap-2.5 lg:col-span-8 lg:gap-3">
+            <div className="h-[410px] w-full sm:h-[520px] lg:h-[clamp(460px,calc(100vh-235px),620px)]">
               <FireMap
                 liveForecasts={snapshot.live_forecasts}
                 verifiedRounds={snapshot.verified_rounds}
@@ -394,12 +636,12 @@ export default function FireSpreadDashboard() {
                 auditReveal={auditReveal}
                 onSelectLive={handleOpenLiveFire}
                 onSelectAudit={handleOpenAuditFire}
-                onDismissSheet={handleCloseSheet}
+                onDismissSheet={handleMapDismissSheet}
               />
             </div>
 
             {/* Directly Attached Map Controls (Mode Switch + Live Model Compare OR Proof Slider) */}
-            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-3.5">
+            <div className="rounded-2xl border border-white/10 bg-[#10141d] p-3.5 lg:px-4 lg:py-3.5">
               {/* Row 1: Next 12h Forecast vs Proof vs NASA */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex rounded-full bg-zinc-900 p-0.5 text-xs">
@@ -409,10 +651,10 @@ export default function FireSpreadDashboard() {
                       setMapMode("live");
                       handleCloseSheet();
                     }}
-                    className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
+                    className={`rounded-full px-3.5 py-1.5 font-semibold transition cursor-pointer ${
                       mapMode === "live"
-                        ? "bg-orange-500 text-white"
-                        : "text-zinc-400 hover:text-white"
+                        ? "bg-orange-500 text-zinc-950"
+                        : "text-zinc-300 hover:text-white"
                     }`}
                   >
                     Next 12h Forecast
@@ -424,10 +666,10 @@ export default function FireSpreadDashboard() {
                       setFocusTrigger((n) => n + 1);
                       handleCloseSheet();
                     }}
-                    className={`rounded-full px-3.5 py-1.5 font-medium transition cursor-pointer ${
+                    className={`rounded-full px-3.5 py-1.5 font-semibold transition cursor-pointer ${
                       mapMode === "audit"
                         ? "bg-emerald-500 text-zinc-950"
-                        : "text-zinc-400 hover:text-white"
+                        : "text-zinc-300 hover:text-white"
                     }`}
                   >
                     Proof vs NASA
@@ -436,7 +678,7 @@ export default function FireSpreadDashboard() {
 
                 {mapMode === "live" && selectedLive && (
                   <span
-                    className="rounded-full border border-white/10 bg-zinc-900/90 px-2.5 py-1 text-[11px] font-medium text-zinc-300"
+                    className="rounded-full border border-white/10 bg-zinc-900/90 px-2.5 py-1 text-[11px] font-medium text-zinc-300 tabular-nums lg:text-xs"
                     title="NOAA-20 and NOAA-21 VIIRS polar satellites re-scan Australia roughly every 6–12 hours"
                   >
                     {formatNextPassCountdown(selectedLive.next_pass_eta_utc, selectedLive.t0_utc)}
@@ -448,7 +690,7 @@ export default function FireSpreadDashboard() {
                   const positive = pct >= 0;
                   return (
                     <span
-                      className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                      className={`rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums ${
                         positive
                           ? "bg-emerald-500/15 text-emerald-300"
                           : "bg-amber-500/15 text-amber-300"
@@ -464,14 +706,14 @@ export default function FireSpreadDashboard() {
               {mapMode === "live" && selectedLive && (
                 <div className="mt-3 border-t border-white/8 pt-3">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="mr-1 text-[11px] font-medium text-zinc-400">AI Model:</span>
+                    <span className="mr-1 text-xs font-medium text-zinc-400">AI Model:</span>
                     <button
                       type="button"
                       onClick={() => setSelectedMinerUid("consensus")}
-                      className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                      className={`rounded-full px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
                         selectedMinerUid === "consensus"
                           ? "bg-white text-zinc-950"
-                          : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+                          : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-white"
                       }`}
                     >
                       Consensus
@@ -481,21 +723,21 @@ export default function FireSpreadDashboard() {
                         key={mf.uid}
                         type="button"
                         onClick={() => setSelectedMinerUid(mf.uid)}
-                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                        className={`rounded-full px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
                           selectedMinerUid === mf.uid
                             ? mf.weight === 0
-                              ? "bg-red-500 text-white"
-                              : "bg-sky-400 text-zinc-950"
+                              ? "bg-red-500 text-zinc-950 font-semibold"
+                              : "bg-sky-400 text-zinc-950 font-semibold"
                             : mf.weight === 0
-                            ? "bg-red-950/40 text-red-300 hover:bg-red-950/70"
-                            : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+                            ? "bg-red-950/45 text-red-300 hover:bg-red-950/75"
+                            : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-white"
                         }`}
                       >
                         {shortModelChipName(mf.miner_name, mf.weight)}
                       </button>
                     ))}
                   </div>
-                  <p className="mt-2 text-[11px] text-zinc-400">
+                  <p className="mt-2 text-xs leading-relaxed text-zinc-400">
                     {modelPlainCaption(selectedMinerUid, selectedLive)}
                   </p>
                 </div>
@@ -504,14 +746,14 @@ export default function FireSpreadDashboard() {
               {/* Row 2B (Proof Mode): Crystal-clear Before/After NASA Accuracy Slider */}
               {mapMode === "audit" && selectedAudit && (
                 <div className="mt-3 border-t border-white/8 pt-3">
-                  <div className="text-xs font-medium text-white">
+                  <div className="text-xs font-semibold text-white">
                     Did the AI predict this fire accurately?
                   </div>
-                  <p className="mt-0.5 text-[11px] text-zinc-400">
+                  <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
                     Slide right to overlay where the fire actually burned {selectedAudit.horizon_hours.toFixed(0)} hours later according to NASA satellites (green).
                   </p>
                   <div className="mt-2.5 flex items-center gap-3">
-                    <span className="shrink-0 text-[11px] font-medium text-orange-300">
+                    <span className="shrink-0 text-xs font-medium text-orange-300">
                       AI Forecast
                     </span>
                     <input
@@ -520,9 +762,10 @@ export default function FireSpreadDashboard() {
                       max={100}
                       value={auditReveal}
                       onChange={(e) => setAuditReveal(Number(e.target.value))}
+                      aria-label="Blend between AI Forecast and Actual NASA Fire"
                       className="h-1.5 flex-1 cursor-pointer accent-emerald-400"
                     />
-                    <span className="shrink-0 text-[11px] font-medium text-emerald-300">
+                    <span className="shrink-0 text-xs font-medium text-emerald-300 tabular-nums">
                       Actual Fire ({auditReveal}%)
                     </span>
                   </div>
@@ -531,9 +774,36 @@ export default function FireSpreadDashboard() {
             </div>
           </section>
 
-          {/* Right 4 cols: Collapsible Region Fire List (ready for multi-region expansion!) */}
-          <aside className="flex flex-col gap-3 lg:col-span-4">
-            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-3.5 sm:p-4">
+          {/* Right 4 cols: Docked Fire Detail Inspector on Desktop (when open) OR Region Fire List */}
+          <aside className="flex flex-col gap-3 lg:sticky lg:top-[68px] lg:col-span-4">
+            {/* Desktop-only Docked Fire Detail Inspector (never blocks map, zoom, or AI Model controls!) */}
+            {fireSheetOpen && hasFireDetail && (
+              <div className="hidden lg:flex lg:max-h-[calc(100vh-105px)] lg:flex-col rounded-2xl border border-white/12 bg-[#10141d] shadow-[0_14px_36px_rgba(0,0,0,0.45)]">
+                <div className="flex items-center justify-between gap-2 border-b border-white/8 px-4 py-2.5">
+                  <button
+                    type="button"
+                    onClick={handleCloseSheet}
+                    className="inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-xs font-medium text-zinc-300 transition hover:bg-white/8 hover:text-white cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    {mapMode === "live"
+                      ? `All active fires (${snapshot.live_forecasts.length})`
+                      : `All verified fires (${nonVoidRounds.length})`}
+                  </button>
+                  <kbd className="rounded border border-white/12 bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400">
+                    Esc
+                  </kbd>
+                </div>
+                <div className="overflow-y-auto p-4">{fireDetailContent}</div>
+              </div>
+            )}
+
+            {/* Collapsible Region Fire List (Hidden on Desktop only while Docked Inspector is open; untouched on Mobile!) */}
+            <div
+              className={`rounded-2xl border border-white/10 bg-[#10141d] p-3.5 sm:p-4 ${
+                fireSheetOpen && hasFireDetail ? "lg:hidden" : ""
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => setShowFireList((v) => !v)}
@@ -547,21 +817,21 @@ export default function FireSpreadDashboard() {
                         mapMode === "live" ? "bg-orange-400" : "bg-emerald-400"
                       }`}
                     />
-                    <h2 className="text-xs font-semibold text-zinc-200">
+                    <h2 className="text-xs font-semibold text-zinc-100 lg:text-sm">
                       {mapMode === "live"
                         ? `Active Fires in Australia (${snapshot.live_forecasts.length})`
                         : `Past Fires Verified by NASA (${nonVoidRounds.length})`}
                     </h2>
                   </div>
                   {!showFireList && (
-                    <p className="mt-1 truncate pl-4 text-[11px] text-zinc-400">
+                    <p className="mt-1 truncate pl-4 text-xs text-zinc-400">
                       {mapMode === "live"
                         ? selectedLive?.location_name || selectedLive?.region || "Tap to browse locations"
                         : selectedAudit?.location_name || selectedAudit?.region || "Tap to browse verified fires"}
                     </p>
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-zinc-400">
+                <div className="flex shrink-0 items-center gap-1.5 text-xs text-zinc-400">
                   <span>{showFireList ? "Hide" : "Show"}</span>
                   {showFireList ? (
                     <ChevronUp className="h-4 w-4 text-zinc-400" />
@@ -572,79 +842,86 @@ export default function FireSpreadDashboard() {
               </button>
 
               {showFireList && (
-                <div className="mt-3 flex max-h-[420px] flex-col divide-y divide-white/6 overflow-y-auto border-t border-white/8 pt-2">
-                  {mapMode === "live"
-                    ? snapshot.live_forecasts.map((lf) => {
-                        const active = selectedLive?.cluster_id === lf.cluster_id;
-                        const rh = riskHeadline(lf.risk_level);
-                        return (
-                          <button
-                            key={lf.cluster_id}
-                            type="button"
-                            onClick={() => handleOpenLiveFire(lf, true)}
-                            className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
-                              active ? "bg-white/8" : "hover:bg-white/4"
-                            }`}
-                          >
-                            <div className="flex min-w-0 items-center gap-2.5">
-                              <span className={`h-2 w-2 shrink-0 rounded-full ${rh.dot}`} />
-                              <div className="min-w-0">
-                                <div className="truncate text-xs font-medium text-white">
-                                  {lf.location_name || lf.region}
-                                </div>
-                                <div className="text-[11px] text-zinc-400">
-                                  {rh.title} · Wind {degToCompass(lf.weather.wind_to_deg)}{" "}
-                                  {lf.weather.wind_speed_kmh.toFixed(0)} km/h
-                                </div>
-                              </div>
-                            </div>
-                            {active && (
-                              <span className="shrink-0 text-[10px] font-medium text-orange-300">On map</span>
-                            )}
-                          </button>
-                        );
-                      })
-                    : nonVoidRounds.slice(0, 12).map((vr) => {
-                        const active = selectedAudit?.round_id === vr.round_id;
-                        return (
-                          <button
-                            key={vr.round_id}
-                            type="button"
-                            onClick={() => handleOpenAuditFire(vr, true)}
-                            className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
-                              active ? "bg-emerald-500/12" : "hover:bg-white/4"
-                            }`}
-                          >
-                            <div className="min-w-0">
-                              <div className="truncate text-xs font-medium text-white">
-                                {vr.location_name || vr.region}
-                              </div>
-                              <div className="text-[11px] text-zinc-400">
-                                Checked {vr.horizon_hours.toFixed(0)}h later by NASA
-                              </div>
-                            </div>
-                            <span
-                              className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
-                                vr.consensus_skill_vs_static >= 0
-                                  ? "bg-emerald-500/15 text-emerald-300"
-                                  : "bg-amber-500/15 text-amber-300"
+                <>
+                  <p className="mt-2 hidden border-t border-white/8 pt-2.5 text-xs text-pretty text-zinc-400 lg:block">
+                    Click any fire to inspect spread &amp; 24h weather.
+                  </p>
+                  <div className="mt-3 flex max-h-[420px] flex-col divide-y divide-white/6 overflow-y-auto border-t border-white/8 pt-2 lg:mt-2 lg:max-h-[clamp(420px,calc(100vh-225px),620px)] lg:border-t-0 lg:pt-0">
+                    {mapMode === "live"
+                      ? snapshot.live_forecasts.map((lf) => {
+                          const active = selectedLive?.cluster_id === lf.cluster_id;
+                          const rh = riskHeadline(lf.risk_level);
+                          return (
+                            <button
+                              key={lf.cluster_id}
+                              type="button"
+                              onClick={() => handleOpenLiveFire(lf, true)}
+                              className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
+                                active ? "bg-white/8" : "hover:bg-white/5"
                               }`}
                             >
-                              {vr.consensus_skill_vs_static >= 0 ? "+" : ""}
-                              {Math.round(vr.consensus_skill_vs_static * 100)}%
-                            </span>
-                          </button>
-                        );
-                      })}
-                </div>
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <span className={`h-2 w-2 shrink-0 rounded-full ${rh.dot}`} />
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-medium text-white lg:text-[13px]">
+                                    {lf.location_name || lf.region}
+                                  </div>
+                                  <div className="text-[11px] text-zinc-400 tabular-nums lg:text-xs">
+                                    {rh.title} · Wind {degToCompass(lf.weather.wind_to_deg)}{" "}
+                                    {lf.weather.wind_speed_kmh.toFixed(0)} km/h
+                                  </div>
+                                </div>
+                              </div>
+                              {active && (
+                                <span className="shrink-0 rounded-full bg-orange-500/15 px-2 py-0.5 text-[11px] font-medium text-orange-300">
+                                  On map
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })
+                      : nonVoidRounds.slice(0, 12).map((vr) => {
+                          const active = selectedAudit?.round_id === vr.round_id;
+                          return (
+                            <button
+                              key={vr.round_id}
+                              type="button"
+                              onClick={() => handleOpenAuditFire(vr, true)}
+                              className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
+                                active ? "bg-emerald-500/12" : "hover:bg-white/5"
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-medium text-white lg:text-[13px]">
+                                  {vr.location_name || vr.region}
+                                </div>
+                                <div className="text-[11px] text-zinc-400 tabular-nums lg:text-xs">
+                                  Checked {vr.horizon_hours.toFixed(0)}h later by NASA
+                                </div>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                                  vr.consensus_skill_vs_static >= 0
+                                    ? "bg-emerald-500/15 text-emerald-300"
+                                    : "bg-amber-500/15 text-amber-300"
+                                }`}
+                              >
+                                {vr.consensus_skill_vs_static >= 0 ? "+" : ""}
+                                {Math.round(vr.consensus_skill_vs_static * 100)}%
+                              </span>
+                            </button>
+                          );
+                        })}
+                  </div>
+                </>
               )}
             </div>
           </aside>
 
-          {/* Google-Maps-Style Slide-Up / Swipe-Down Fire Detail Bottom Sheet (only opens on location tap!) */}
-          {fireSheetOpen && ((mapMode === "live" && selectedLive && liveRisk) || (mapMode === "audit" && selectedAudit)) && (
+          {/* Mobile-Only (< 1024px) Google-Maps-Style Slide-Up / Swipe-Down Fire Detail Bottom Sheet */}
+          {fireSheetOpen && hasFireDetail && (
             <div
-              className="fixed inset-x-0 bottom-0 z-40 mx-auto w-full max-w-xl px-2 sm:px-4"
+              className="fixed inset-x-0 bottom-0 z-40 mx-auto w-full max-w-xl px-2 sm:px-4 lg:hidden"
               style={{
                 transform: `translateY(${sheetDragY}px)`,
                 transition: sheetDragY === 0 ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
@@ -671,247 +948,27 @@ export default function FireSpreadDashboard() {
                   <div className="h-1.5 w-12 rounded-full bg-zinc-500/90" />
                 </div>
 
-                {mapMode === "live" && selectedLive && liveRisk ? (
-                  <div>
-                    {/* Header matching Google Maps Wildfire Sheet */}
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-red-600 text-white shadow-sm">
-                        <Flame className="h-5 w-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-lg font-bold tracking-tight text-white">
-                            {liveRisk.title}
-                          </h3>
-                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${liveRisk.badge}`}>
-                            {selectedLive.risk_level}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-zinc-400">{liveRisk.subtitle}</p>
-                      </div>
-                    </div>
-
-                    {/* Google-Maps-style compact status strip */}
-                    <div className="mt-3 flex items-center gap-3 rounded-xl bg-white/5 px-3 py-2 text-[11px] text-zinc-300">
-                      <span className="flex items-center gap-1.5">
-                        <span className="h-2.5 w-2.5 rounded-full border border-yellow-300 bg-red-500/85" />
-                        Active now
-                      </span>
-                      <span className="flex items-center gap-1.5">
-                        <span className="h-2.5 w-2.5 rounded-full border border-dashed border-amber-400 bg-orange-600/50" />
-                        Next 12h spread
-                      </span>
-                    </div>
-
-                    {/* Location, Satellite Source & Estimated Area */}
-                    <div className="mt-3">
-                      <div className="text-sm font-semibold text-white">
-                        {selectedLive.location_name || selectedLive.region}
-                      </div>
-                      <div className="text-xs text-zinc-400">
-                        From NASA VIIRS satellites · {selectedLive.active_pixel_count} hotspots detected
-                      </div>
-                      {(() => {
-                        const area = estimateAreaStats(selectedLive.fire_grid_t0, activeProbGrid);
-                        return (
-                          <div className="mt-1.5 text-xs font-medium text-zinc-200">
-                            Active front ~{area.activeKm2} km² ·{" "}
-                            <span className="text-orange-300">
-                              12h spread risk ~{area.riskKm2} km² (~{area.riskAcres.toLocaleString("en-US")} acres)
-                            </span>
-                          </div>
-                        );
-                      })()}
-                    </div>
-
-                    {/* Clean 3-Stat Plain Strip */}
-                    <div className="mt-3.5 grid grid-cols-3 divide-x divide-white/8 border-y border-white/8 py-2.5 text-center">
-                      <div>
-                        <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-                          <Wind className="h-3 w-3 text-sky-400" /> Wind
-                        </div>
-                        <div className="mt-0.5 text-sm font-semibold text-white">
-                          {degToCompass(selectedLive.weather.wind_to_deg)}{" "}
-                          {selectedLive.weather.wind_speed_kmh.toFixed(0)} km/h
-                        </div>
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-                          <Thermometer className="h-3 w-3 text-orange-400" /> Temp
-                        </div>
-                        <div className="mt-0.5 text-sm font-semibold text-white">
-                          {selectedLive.weather.temp_c.toFixed(0)}°C
-                        </div>
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-                          <Droplets className="h-3 w-3 text-sky-300" /> Rain 24h
-                        </div>
-                        <div className="mt-0.5 text-sm font-semibold text-white">
-                          {selectedLive.weather_outlook
-                            ? `${selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm`
-                            : `${selectedLive.weather.precip_mm.toFixed(1)} mm`}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Collapsible 24h Weather Outlook */}
-                    {selectedLive.weather_outlook && (
-                      <div className="mt-3">
-                        <button
-                          type="button"
-                          onClick={() => setShow24hWeather((v) => !v)}
-                          className="flex w-full items-center justify-between gap-2 rounded-xl bg-zinc-900/90 px-3 py-2 text-left text-xs transition hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2 text-zinc-200">
-                            <CloudRain className="h-4 w-4 shrink-0 text-sky-400" />
-                            <span>
-                              {selectedLive.weather_outlook.rain_total_24h_mm >= 1.0
-                                ? `Rain expected (${selectedLive.weather_outlook.rain_total_24h_mm.toFixed(1)} mm)`
-                                : "Dry next 24h (0 mm rain)"}
-                              {selectedLive.weather_outlook.wind_shift_alert.detected &&
-                                ` · Wind shifts to ${selectedLive.weather_outlook.wind_shift_alert.to_compass} in ~${selectedLive.weather_outlook.wind_shift_alert.at_hour}h`}
-                            </span>
-                          </div>
-                          {show24hWeather ? (
-                            <ChevronUp className="h-4 w-4 shrink-0 text-zinc-400" />
-                          ) : (
-                            <ChevronDown className="h-4 w-4 shrink-0 text-zinc-400" />
-                          )}
-                        </button>
-
-                        {show24hWeather && selectedLive.weather_outlook.steps.length > 0 && (
-                          <div className="mt-2.5 space-y-2">
-                            <p className="text-[11px] leading-relaxed text-zinc-400">
-                              {selectedLive.weather_outlook.rain_relief_text}{" "}
-                              {selectedLive.weather_outlook.wind_shift_alert.summary}.
-                            </p>
-                            <div className="grid grid-cols-4 gap-1.5">
-                              {selectedLive.weather_outlook.steps.map((step) => {
-                                const hasRain = step.precip_3h_mm >= 0.2;
-                                return (
-                                  <div
-                                    key={step.offset_h}
-                                    className={`rounded-lg px-1.5 py-2 text-center ${
-                                      hasRain ? "bg-sky-950/60 ring-1 ring-sky-500/30" : "bg-zinc-900/70"
-                                    }`}
-                                  >
-                                    <div className="text-[10px] text-zinc-400">
-                                      {step.offset_h === 0 ? "Now" : `+${step.offset_h}h`}
-                                    </div>
-                                    <div className="mt-0.5 text-xs font-semibold text-white">
-                                      {step.temp_c.toFixed(0)}°
-                                    </div>
-                                    <div
-                                      className={`text-[10px] ${
-                                        hasRain ? "font-semibold text-sky-300" : "text-zinc-500"
-                                      }`}
-                                    >
-                                      {hasRain ? `${step.precip_3h_mm.toFixed(1)}mm` : "Dry"}
-                                    </div>
-                                    <div className="text-[10px] text-zinc-400">
-                                      {degToCompass(step.wind_to_deg)} {step.wind_speed_kmh.toFixed(0)}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Native Google-Maps-Style Action Pill */}
-                    <div className="mt-3.5 border-t border-white/8 pt-3.5">
-                      <a
-                        href={googleMapsSatelliteUrl(
-                          selectedLive.hotspot_lat ?? selectedLive.center_lat,
-                          selectedLive.hotspot_lon ?? selectedLive.center_lon
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98]"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        Open in Google Maps
-                      </a>
-
-                      <p className="mt-3 text-[10px] leading-relaxed text-zinc-500">
-                        Experimental AI forecast (1 km grid) — not an official emergency alert. Always follow local fire authority evacuation orders.
-                      </p>
-                    </div>
-                  </div>
-                ) : selectedAudit ? (
-                  <div>
-                    {/* Verified NASA Proof Sheet */}
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-emerald-300">
-                        <ShieldCheck className="h-5 w-5" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <h3 className="text-base font-bold text-white">Verified by NASA</h3>
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                              selectedAudit.consensus_skill_vs_static >= 0
-                                ? "bg-emerald-500/15 text-emerald-300"
-                                : "bg-amber-500/15 text-amber-300"
-                            }`}
-                          >
-                            {selectedAudit.consensus_skill_vs_static >= 0 ? "+" : ""}
-                            {Math.round(selectedAudit.consensus_skill_vs_static * 100)}% skill
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-zinc-400">
-                          Checked {selectedAudit.horizon_hours.toFixed(0)}h later against real satellite overpass
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="mt-3">
-                      <div className="text-sm font-semibold text-white">
-                        {selectedAudit.location_name || selectedAudit.region}
-                      </div>
-                      <div className="mt-0.5 text-xs text-zinc-400">
-                        Wind {degToCompass(selectedAudit.weather.wind_to_deg)}{" "}
-                        {selectedAudit.weather.wind_speed_kmh.toFixed(0)} km/h ·{" "}
-                        {selectedAudit.weather.temp_c.toFixed(0)}°C
-                      </div>
-                    </div>
-
-                    <div className="mt-3.5 border-t border-white/8 pt-3.5">
-                      <a
-                        href={googleMapsSatelliteUrl(selectedAudit.center_lat, selectedAudit.center_lon)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98]"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        Open in Google Maps
-                      </a>
-                    </div>
-                  </div>
-                ) : null}
+                {fireDetailContent}
               </div>
             </div>
           )}
         </main>
       ) : (
-        /* TAB 2: Clean, Scannable AI Network Overview */
-        <main className="mx-auto flex w-full max-w-[960px] flex-1 flex-col gap-4 p-3 sm:gap-5 sm:p-6">
+        /* TAB 2: Clean, Scannable AI Network Overview (1-col Mobile, 2-col Command Center on Desktop lg:) */
+        <main className="mx-auto flex w-full max-w-[960px] flex-1 flex-col gap-4 p-3 sm:gap-5 sm:p-6 lg:max-w-[1280px]">
           {/* 1. Unified Compact Network Status Card */}
-          <section className="rounded-2xl border border-white/10 bg-[#11141c] p-4 sm:p-5">
+          <section className="rounded-2xl border border-white/10 bg-[#10141d] p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                <span className="text-sm font-bold text-white">
+                <span className="text-sm font-bold text-white lg:text-base">
                   Bittensor Subnet · NetUID #{st.netuid ?? 781}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowChainDetails((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:text-white cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-zinc-900 px-3 py-1 text-xs font-medium text-zinc-300 transition hover:border-white/20 hover:text-white cursor-pointer"
               >
                 {showChainDetails ? "Hide details" : "On-chain details"}
                 {showChainDetails ? (
@@ -923,284 +980,287 @@ export default function FireSpreadDashboard() {
             </div>
 
             {/* 3 Clean Headline Metrics */}
-            <div className="mt-4 grid grid-cols-3 divide-x divide-white/8 border-t border-white/8 pt-3.5 text-center">
+            <div className="mt-4 grid grid-cols-3 divide-x divide-white/8 border-t border-white/8 pt-3.5 text-center tabular-nums">
               <div className="px-1">
                 <div className="text-lg font-bold text-white sm:text-2xl">
                   {snapshot.miner_leaderboard.length}
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">AI Models</div>
+                <div className="mt-0.5 text-xs text-zinc-400">AI Models</div>
               </div>
               <div className="px-1">
                 <div className="text-lg font-bold text-emerald-300 sm:text-2xl">
                   {nonVoidRounds.length}
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">NASA Checks</div>
+                <div className="mt-0.5 text-xs text-zinc-400">NASA Checks</div>
               </div>
               <div className="px-1">
                 <div className="text-lg font-bold text-white sm:text-2xl">
                   {st.detections_24h.toLocaleString()}
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-400">Hotspots (24h)</div>
+                <div className="mt-0.5 text-xs text-zinc-400">Hotspots (24h)</div>
               </div>
             </div>
 
             {/* Expandable Technical & On-Chain Receipts for Judges */}
             {showChainDetails && (
-              <div className="mt-4 space-y-2 rounded-xl bg-zinc-900/80 p-3.5 text-[11px] text-zinc-300">
-                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              <div className="mt-4 space-y-2 rounded-xl bg-zinc-900/80 p-3.5 text-xs text-zinc-300 tabular-nums">
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
                   <div>
-                    <span className="text-zinc-500">Latest Weights TX: </span>
+                    <span className="text-zinc-400">Latest Weights TX: </span>
                     <span className="font-mono text-emerald-300">
                       {st.last_weights_tx ?? "StartCall Active"}
                     </span>
                   </div>
                   <div>
-                    <span className="text-zinc-500">Testnet Block: </span>
-                    <span className="font-mono text-zinc-200">
+                    <span className="text-zinc-400">Testnet Block: </span>
+                    <span className="font-mono text-zinc-100">
                       #{st.current_block?.toLocaleString() ?? "—"}
                     </span>
                   </div>
                   <div>
-                    <span className="text-zinc-500">NASA VIIRS (7d): </span>
-                    <span className="text-zinc-200">
+                    <span className="text-zinc-400">NASA VIIRS (7d): </span>
+                    <span className="text-zinc-100">
                       {st.total_detections_7d.toLocaleString()} detections (NOAA-20/21)
                     </span>
                   </div>
                   <div>
-                    <span className="text-zinc-500">Cloud Safety: </span>
-                    <span className="text-zinc-200">
+                    <span className="text-zinc-400">Cloud Safety: </span>
+                    <span className="text-zinc-100">
                       {snapshot.verified_rounds.length - nonVoidRounds.length} occluded{" "}
                       {snapshot.verified_rounds.length - nonVoidRounds.length === 1 ? "round" : "rounds"} voided
                     </span>
                   </div>
                 </div>
-                <p className="border-t border-white/8 pt-2 text-[10.5px] leading-relaxed text-zinc-400">
+                <p className="border-t border-white/8 pt-2 text-xs leading-relaxed text-zinc-400">
                   Scoring: 0.60 Brier + 0.40 LogLoss/ln2 · Anti-Static Gate (&ge;+1%) · Anti-Copycat · 1/k² Sybil Dilution · Copernicus 90m DEM Ocean Mask.
                 </p>
               </div>
             )}
           </section>
 
-          {/* 2. Clean Card-Based AI Model Rankings (Zero Horizontal Scroll!) */}
-          <section className="rounded-2xl border border-white/10 bg-[#11141c] p-4 sm:p-5">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-bold text-white sm:text-base">AI Model Rankings</h2>
-                <p className="text-[11px] text-zinc-400">
-                  Ranked automatically by accuracy against real NASA satellite passes
-                </p>
+          {/* Desktop 2-Column Command Grid (Mobile remains clean 1-col vertical stack) */}
+          <div className="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-12 lg:items-start">
+            {/* 2. Clean Card-Based AI Model Rankings (Zero Horizontal Scroll!) */}
+            <section className="rounded-2xl border border-white/10 bg-[#10141d] p-4 sm:p-5 lg:col-span-5">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-white sm:text-base">AI Model Rankings</h2>
+                  <p className="text-xs text-zinc-400">
+                    Ranked automatically by accuracy against real NASA satellite passes
+                  </p>
+                </div>
+                <span className="hidden items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 sm:inline-flex lg:hidden xl:inline-flex">
+                  <ShieldCheck className="h-3.5 w-3.5" /> Cheaters auto-zeroed
+                </span>
               </div>
-              <span className="hidden items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 sm:inline-flex">
-                <ShieldCheck className="h-3.5 w-3.5" /> Cheaters auto-zeroed
-              </span>
-            </div>
 
-            <div className="flex flex-col divide-y divide-white/8">
-              {snapshot.miner_leaderboard.map((m, idx) => {
-                const eliminated = m.normalized_weight <= 0.0001;
-                const weightPct = Math.min(100, m.normalized_weight * 100);
-                return (
-                  <div key={m.uid} className="py-3 first:pt-1 last:pb-1">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
-                            #{idx + 1} · UID {m.uid}
-                          </span>
-                          <span className="text-xs font-semibold text-white sm:text-sm">
-                            {m.miner_name}
-                          </span>
-                          {eliminated && (
-                            <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-300">
-                              Eliminated
-                            </span>
-                          )}
-                        </div>
-                        <p className="mt-1 truncate text-[11px] text-zinc-400">{m.model_family}</p>
-                      </div>
-
-                      <div className="shrink-0 text-right">
-                        <div
-                          className={`font-mono text-sm font-bold sm:text-base ${
-                            eliminated ? "text-red-400" : "text-white"
-                          }`}
-                        >
-                          {weightPct.toFixed(1)}%
-                        </div>
-                        <div
-                          className={`font-mono text-[11px] font-medium ${
-                            m.avg_skill_vs_static > 0 ? "text-emerald-300" : "text-red-400"
-                          }`}
-                        >
-                          {m.avg_skill_vs_static >= 0 ? "+" : ""}
-                          {(m.avg_skill_vs_static * 100).toFixed(1)}% vs static
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Clean Weight Bar + Subtle Brier Footnote */}
-                    <div className="mt-2 flex items-center gap-3">
-                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-800/90">
-                        <div
-                          className={`h-full rounded-full transition-all ${
-                            eliminated ? "bg-red-500" : idx === 0 ? "bg-emerald-400" : "bg-orange-400"
-                          }`}
-                          style={{ width: `${Math.max(eliminated ? 0 : 4, weightPct)}%` }}
-                        />
-                      </div>
-                      <span className="shrink-0 font-mono text-[10px] text-zinc-500">
-                        Brier {m.avg_brier.toFixed(4)}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* 3. Clean Paginated Recent NASA Checks (5 per page — zero endless scroll!) */}
-          {(() => {
-            const perPage = 5;
-            const sortedChecks = [...snapshot.verified_rounds].sort((a, b) => {
-              if (checksSort === "newest") return 0;
-              if (a.voided !== b.voided) return a.voided ? 1 : -1;
-              if (checksSort === "best") {
-                return b.consensus_skill_vs_static - a.consensus_skill_vs_static;
-              }
-              return a.consensus_skill_vs_static - b.consensus_skill_vs_static;
-            });
-            const totalChecks = sortedChecks.length;
-            const totalPages = Math.max(1, Math.ceil(totalChecks / perPage));
-            const safePage = Math.min(checksPage, totalPages);
-            const startIdx = (safePage - 1) * perPage;
-            const pageItems = sortedChecks.slice(startIdx, startIdx + perPage);
-
-            const sortLabel =
-              checksSort === "newest"
-                ? "Newest ⇅"
-                : checksSort === "best"
-                ? "Best ↓"
-                : "Lowest ↑";
-
-            const handleCycleSort = () => {
-              setChecksSort((prev) =>
-                prev === "newest" ? "best" : prev === "best" ? "lowest" : "newest"
-              );
-              setChecksPage(1);
-            };
-
-            return (
-              <section className="rounded-2xl border border-white/10 bg-[#11141c] p-4 sm:p-5">
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <h2 className="text-sm font-bold text-white sm:text-base">Recent NASA Checks</h2>
-                    <p className="text-[11px] text-zinc-400">
-                      {totalChecks} checks · Tap Proof to inspect on map
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleCycleSort}
-                    title="Cycle sort order: Newest, Best accuracy, Lowest accuracy"
-                    className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                      checksSort === "newest"
-                        ? "border-white/10 bg-zinc-900 text-zinc-300 hover:text-white"
-                        : checksSort === "best"
-                        ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
-                        : "border-amber-500/30 bg-amber-500/15 text-amber-300"
-                    }`}
-                  >
-                    {sortLabel}
-                  </button>
-                </div>
-
-                <div className="flex flex-col divide-y divide-white/8">
-                  {pageItems.map((r) => {
-                    const positive = !r.voided && r.consensus_skill_vs_static >= 0;
-                    return (
-                      <div
-                        key={r.round_id}
-                        className="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1"
-                      >
+              <div className="flex flex-col divide-y divide-white/8">
+                {snapshot.miner_leaderboard.map((m, idx) => {
+                  const eliminated = m.normalized_weight <= 0.0001;
+                  const weightPct = Math.min(100, m.normalized_weight * 100);
+                  return (
+                    <div key={m.uid} className="py-3 first:pt-1 last:pb-1">
+                      <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="truncate text-xs font-medium text-white sm:text-sm">
-                            {r.location_name || r.region}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200 tabular-nums">
+                              #{idx + 1} · UID {m.uid}
+                            </span>
+                            <span className="text-xs font-semibold text-white sm:text-sm">
+                              {m.miner_name}
+                            </span>
+                            {eliminated && (
+                              <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] font-semibold text-red-300">
+                                Eliminated
+                              </span>
+                            )}
                           </div>
-                          <div className="mt-0.5 text-[11px] text-zinc-400">
-                            {r.voided
-                              ? `Skipped · ${r.void_reason}`
-                              : `Checked ${r.horizon_hours.toFixed(0)}h later · Brier ${r.consensus_brier.toFixed(3)}`}
-                          </div>
+                          <p className="mt-1 truncate text-xs text-zinc-400">{m.model_family}</p>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-2">
-                          {r.voided ? (
-                            <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-400">
-                              Voided
-                            </span>
-                          ) : (
-                            <>
-                              <span
-                                className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
-                                  positive
-                                    ? "bg-emerald-500/15 text-emerald-300"
-                                    : "bg-amber-500/15 text-amber-300"
-                                }`}
-                              >
-                                {positive ? "+" : ""}
-                                {(r.consensus_skill_vs_static * 100).toFixed(0)}%
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  handleInspectAuditOnMap(r);
-                                  window.scrollTo({ top: 0, behavior: "smooth" });
-                                }}
-                                className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-950 transition hover:bg-zinc-200 cursor-pointer"
-                              >
-                                Proof
-                              </button>
-                            </>
-                          )}
+                        <div className="shrink-0 text-right tabular-nums">
+                          <div
+                            className={`font-mono text-sm font-bold sm:text-base ${
+                              eliminated ? "text-red-400" : "text-white"
+                            }`}
+                          >
+                            {weightPct.toFixed(1)}%
+                          </div>
+                          <div
+                            className={`font-mono text-xs font-medium ${
+                              m.avg_skill_vs_static > 0 ? "text-emerald-300" : "text-red-400"
+                            }`}
+                          >
+                            {m.avg_skill_vs_static >= 0 ? "+" : ""}
+                            {(m.avg_skill_vs_static * 100).toFixed(1)}% vs static
+                          </div>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
 
-                {totalPages > 1 && (
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/8 pt-3">
+                      {/* Clean Weight Bar + Subtle Brier Footnote */}
+                      <div className="mt-2 flex items-center gap-3">
+                        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-800/90">
+                          <div
+                            className={`h-full rounded-full transition-all ${
+                              eliminated ? "bg-red-500" : idx === 0 ? "bg-emerald-400" : "bg-orange-400"
+                            }`}
+                            style={{ width: `${Math.max(eliminated ? 0 : 4, weightPct)}%` }}
+                          />
+                        </div>
+                        <span className="shrink-0 font-mono text-[11px] text-zinc-400 tabular-nums">
+                          Brier {m.avg_brier.toFixed(4)}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 3. Clean Paginated Recent NASA Checks (5 per page — zero endless scroll!) */}
+            {(() => {
+              const perPage = 5;
+              const sortedChecks = [...snapshot.verified_rounds].sort((a, b) => {
+                if (checksSort === "newest") return 0;
+                if (a.voided !== b.voided) return a.voided ? 1 : -1;
+                if (checksSort === "best") {
+                  return b.consensus_skill_vs_static - a.consensus_skill_vs_static;
+                }
+                return a.consensus_skill_vs_static - b.consensus_skill_vs_static;
+              });
+              const totalChecks = sortedChecks.length;
+              const totalPages = Math.max(1, Math.ceil(totalChecks / perPage));
+              const safePage = Math.min(checksPage, totalPages);
+              const startIdx = (safePage - 1) * perPage;
+              const pageItems = sortedChecks.slice(startIdx, startIdx + perPage);
+
+              const sortLabel =
+                checksSort === "newest"
+                  ? "Newest ⇅"
+                  : checksSort === "best"
+                  ? "Best ↓"
+                  : "Lowest ↑";
+
+              const handleCycleSort = () => {
+                setChecksSort((prev) =>
+                  prev === "newest" ? "best" : prev === "best" ? "lowest" : "newest"
+                );
+                setChecksPage(1);
+              };
+
+              return (
+                <section className="rounded-2xl border border-white/10 bg-[#10141d] p-4 sm:p-5 lg:col-span-7">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <h2 className="text-sm font-bold text-white sm:text-base">Recent NASA Checks</h2>
+                      <p className="text-xs text-zinc-400 tabular-nums">
+                        {totalChecks} checks · Tap Proof to inspect on map
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      disabled={safePage <= 1}
-                      onClick={() => setChecksPage((p) => Math.max(1, p - 1))}
-                      className="rounded-full border border-white/10 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
+                      onClick={handleCycleSort}
+                      title="Cycle sort order: Newest, Best accuracy, Lowest accuracy"
+                      className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                        checksSort === "newest"
+                          ? "border-white/10 bg-zinc-900 text-zinc-200 hover:border-white/20 hover:text-white"
+                          : checksSort === "best"
+                          ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                          : "border-amber-500/30 bg-amber-500/15 text-amber-300"
+                      }`}
                     >
-                      Prev
-                    </button>
-                    <span className="text-[11px] font-medium text-zinc-400">
-                      Page <span className="font-mono text-white">{safePage}</span> / {totalPages}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={safePage >= totalPages}
-                      onClick={() => setChecksPage((p) => Math.min(totalPages, p + 1))}
-                      className="rounded-full border border-white/10 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
-                    >
-                      Next
+                      {sortLabel}
                     </button>
                   </div>
-                )}
-              </section>
-            );
-          })()}
+
+                  <div className="flex flex-col divide-y divide-white/8">
+                    {pageItems.map((r) => {
+                      const positive = !r.voided && r.consensus_skill_vs_static >= 0;
+                      return (
+                        <div
+                          key={r.round_id}
+                          className="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-medium text-white sm:text-sm">
+                              {r.location_name || r.region}
+                            </div>
+                            <div className="mt-0.5 text-xs text-zinc-400 tabular-nums">
+                              {r.voided
+                                ? `Skipped · ${r.void_reason}`
+                                : `Checked ${r.horizon_hours.toFixed(0)}h later · Brier ${r.consensus_brier.toFixed(3)}`}
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-2">
+                            {r.voided ? (
+                              <span className="rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] font-medium text-zinc-300">
+                                Voided
+                              </span>
+                            ) : (
+                              <>
+                                <span
+                                  className={`rounded-full px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                                    positive
+                                      ? "bg-emerald-500/15 text-emerald-300"
+                                      : "bg-amber-500/15 text-amber-300"
+                                  }`}
+                                >
+                                  {positive ? "+" : ""}
+                                  {(r.consensus_skill_vs_static * 100).toFixed(0)}%
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleInspectAuditOnMap(r);
+                                    window.scrollTo({ top: 0, behavior: "smooth" });
+                                  }}
+                                  className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 cursor-pointer"
+                                >
+                                  Proof
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {totalPages > 1 && (
+                    <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/8 pt-3">
+                      <button
+                        type="button"
+                        disabled={safePage <= 1}
+                        onClick={() => setChecksPage((p) => Math.max(1, p - 1))}
+                        className="rounded-full border border-white/10 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
+                      >
+                        Prev
+                      </button>
+                      <span className="text-xs font-medium text-zinc-400 tabular-nums">
+                        Page <span className="font-mono text-white">{safePage}</span> / {totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safePage >= totalPages}
+                        onClick={() => setChecksPage((p) => Math.min(totalPages, p + 1))}
+                        className="rounded-full border border-white/10 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
+                      >
+                        Next
+                      </button>
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
+          </div>
         </main>
       )}
 
       {/* Minimal Safety Disclaimer & Live Sync Status Footer */}
-      <footer className="mt-auto border-t border-white/6 bg-[#090b10] px-4 py-3 text-center text-[10.5px] text-zinc-500">
-        <div className="mx-auto flex max-w-[1440px] flex-col items-center gap-1">
-          <div className="flex flex-wrap items-center justify-center gap-x-2 text-zinc-400">
+      <footer className="mt-auto border-t border-white/6 bg-[#090b10] px-4 py-3 text-center text-xs text-zinc-400">
+        <div className="mx-auto flex max-w-[1440px] flex-col items-center gap-1 lg:flex-row lg:justify-between">
+          <div className="flex flex-wrap items-center justify-center gap-x-2 text-zinc-300 tabular-nums">
             <span className="inline-flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               Synced {formatUpdatedAgo(snapshot.generated_at_utc).replace("Updated ", "")}
@@ -1208,7 +1268,7 @@ export default function FireSpreadDashboard() {
             <span>·</span>
             <span>{dataSource === "supabase" ? "Live NASA VIIRS" : "Snapshot"} (~6–12h cycle)</span>
           </div>
-          <p className="text-[10px] text-zinc-500">
+          <p className="text-xs text-zinc-400">
             Experimental AI forecast — not an official emergency alert. Follow local fire authorities.
           </p>
         </div>

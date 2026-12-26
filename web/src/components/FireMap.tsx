@@ -739,9 +739,10 @@ export default function FireMap({
       const el = document.createElement("button");
       el.type = "button";
 
-      if (showGoogleStyleCallout) {
+      if (showGoogleStyleCallout && viewMode !== "australia") {
         // Exact Google Maps wildfire callout: circular flame icon + floating halo-outlined text
         el.className = "flex items-center gap-2 text-left cursor-pointer select-none";
+        el.setAttribute("aria-label", item.location_name || item.region);
 
         const badge = document.createElement("span");
         badge.className =
@@ -759,18 +760,18 @@ export default function FireMap({
           "0 1px 3px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.95), 1px 1px 0 rgba(0,0,0,0.9), -1px -1px 0 rgba(0,0,0,0.9)";
 
         const titleEl = document.createElement("div");
-        titleEl.className = "text-[12px] font-bold text-white";
+        titleEl.className = "text-xs font-bold text-white";
         titleEl.textContent =
           mapMode === "live"
             ? fireSeverityTitle((item as LiveForecast).risk_level)
             : "Verified by NASA";
 
         const sub1 = document.createElement("div");
-        sub1.className = "text-[10.5px] font-medium text-zinc-100";
+        sub1.className = "text-[11px] font-medium text-zinc-100";
         sub1.textContent = mapMode === "live" ? "Estimated fire area" : "Actual NASA burn";
 
         const sub2 = document.createElement("div");
-        sub2.className = "text-[10.5px] font-medium text-zinc-100";
+        sub2.className = "text-[11px] font-medium text-zinc-100";
         sub2.textContent = formatMapUpdatedAgo(
           mapMode === "live" ? item.t0_utc : (item as VerifiedRound).t1_utc
         );
@@ -780,6 +781,24 @@ export default function FireMap({
         textWrap.appendChild(sub2);
         el.appendChild(badge);
         el.appendChild(textWrap);
+      } else if (viewMode === "australia") {
+        // Clean continent-wide circular flame/shield pins (prevents nearby labels from piling on top of each other)
+        const placeName = item.location_name || item.region;
+        el.title = placeName;
+        el.setAttribute("aria-label", `Inspect fire near ${placeName}`);
+        el.className = `flex h-7 w-7 items-center justify-center rounded-full border-2 shadow-lg transition-transform hover:scale-115 cursor-pointer ${
+          mapMode === "audit"
+            ? isSelected
+              ? "border-white bg-emerald-500 text-zinc-950 scale-110"
+              : "border-zinc-950 bg-emerald-400/95 text-zinc-950"
+            : isSelected
+            ? "border-white bg-red-600 text-white scale-110"
+            : "border-zinc-950 bg-red-600/95 text-white"
+        }`;
+        el.innerHTML =
+          mapMode === "audit"
+            ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="h-3.5 w-3.5 fill-current"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm-1 14.5l-3.5-3.5 1.41-1.41L11 13.67l4.59-4.59L17 10.5 11 16.5z"/></svg>`
+            : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="h-3.5 w-3.5 fill-current"><path d="M13.5 0.67s0.74 2.65 0.74 4.8c0 2.06-1.35 3.73-3.41 3.73-2.07 0-3.63-1.67-3.63-3.73l0.03-0.36C5.21 7.51 4 10.62 4 14c0 4.42 3.58 8 8 8s8-3.58 8-8C20 8.61 17.41 3.8 13.5 0.67zM11.71 19c-1.78 0-3.22-1.4-3.22-3.14 0-1.62 1.05-2.76 2.81-3.12 1.77-0.36 3.6-1.21 4.62-2.58 0.39 1.29 0.59 2.65 0.59 4.04 0 2.65-2.15 4.8-4.8 4.8z"/></svg>`;
       } else {
         el.className = `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-md backdrop-blur-md transition-all cursor-pointer ${
           isSelected
@@ -823,8 +842,20 @@ export default function FireMap({
 
       const marker = new maplibregl.Marker({
         element: el,
-        anchor: showGoogleStyleCallout ? "left" : "bottom",
-        offset: showGoogleStyleCallout ? [-14, 0] : isSelected ? [0, -26] : [0, -6],
+        anchor:
+          showGoogleStyleCallout && viewMode !== "australia"
+            ? "left"
+            : viewMode === "australia"
+            ? "center"
+            : "bottom",
+        offset:
+          showGoogleStyleCallout && viewMode !== "australia"
+            ? [-14, 0]
+            : viewMode === "australia"
+            ? [0, 0]
+            : isSelected
+            ? [0, -26]
+            : [0, -6],
       })
         .setLngLat([item.center_lon, item.center_lat])
         .addTo(map);
@@ -834,6 +865,7 @@ export default function FireMap({
     liveForecasts,
     verifiedRounds,
     mapMode,
+    viewMode,
     selectedLive,
     selectedAudit,
     fireSheetOpen,
@@ -950,7 +982,7 @@ export default function FireMap({
         </div>
 
         {/* Clean Smooth Contour vs 1km Grid Switch */}
-        <div className="pointer-events-auto flex shrink-0 items-center rounded-full border border-white/15 bg-zinc-950/80 p-0.5 text-[10.5px] backdrop-blur-md sm:text-[11px]">
+        <div className="pointer-events-auto flex shrink-0 items-center rounded-full border border-white/15 bg-zinc-950/80 p-0.5 text-[11px] backdrop-blur-md sm:text-xs">
           <button
             type="button"
             onClick={() => onToggleVisualStyle("smooth")}
@@ -993,13 +1025,13 @@ export default function FireMap({
           {/* Centered Legend OR Data Source Attribution (never overlaps!) */}
           <div className="flex min-w-0 flex-1 justify-center">
             {showAttribution ? (
-              <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-zinc-950/90 px-3 py-1 text-[10px] text-zinc-200 shadow-lg backdrop-blur-md sm:text-[11px]">
+              <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-zinc-950/90 px-3 py-1 text-[11px] text-zinc-200 shadow-lg backdrop-blur-md">
                 <span className="truncate">
                   Satellite © Esri · Fire © NASA FIRMS · Weather © Open-Meteo
                 </span>
               </div>
             ) : (
-              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 rounded-full border border-white/15 bg-zinc-950/85 px-2.5 py-1 text-[10px] text-zinc-200 shadow-lg backdrop-blur-md sm:gap-x-3 sm:px-3 sm:py-1.5 sm:text-[11px]">
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 rounded-full border border-white/15 bg-zinc-950/85 px-2.5 py-1 text-[11px] text-zinc-200 shadow-lg backdrop-blur-md sm:gap-x-3 sm:px-3.5 sm:py-1.5">
                 <span className="flex items-center gap-1 whitespace-nowrap">
                   <span className="h-2 w-2 rounded-full border border-yellow-300 bg-red-500/85 sm:h-2.5 sm:w-2.5" />
                   Burning now
@@ -1031,16 +1063,16 @@ export default function FireMap({
             <div>
               <div className="flex flex-wrap items-center gap-1.5">
                 {inspectedCell.burningNow ? (
-                  <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[10px] font-semibold text-red-300">
+                  <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[11px] font-semibold text-red-300">
                     Active fire now
                   </span>
                 ) : (
-                  <span className="rounded-full bg-orange-500/20 px-2 py-0.5 text-[10px] font-semibold text-orange-300">
+                  <span className="rounded-full bg-orange-500/20 px-2 py-0.5 text-[11px] font-semibold text-orange-300 tabular-nums">
                     {inspectedCell.probPct.toFixed(0)}% chance of burning in 12h
                   </span>
                 )}
                 {mapMode === "audit" && inspectedCell.burnedAtT1 && (
-                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
                     Burned 12h later
                   </span>
                 )}
@@ -1059,7 +1091,7 @@ export default function FireMap({
             </button>
           </div>
           <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2">
-            <span className="font-mono text-[10px] text-zinc-400">
+            <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
               {inspectedCell.lat.toFixed(4)}, {inspectedCell.lon.toFixed(4)}
             </span>
             <a
