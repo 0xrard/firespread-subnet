@@ -151,17 +151,25 @@ export default function FireSpreadDashboard() {
   const dragStartYRef = useRef<number | null>(null);
   const sheetScrollRef = useRef<HTMLDivElement | null>(null);
 
-  const handleOpenLiveFire = useCallback((lf: LiveForecast) => {
+  const handleOpenLiveFire = useCallback((lf: LiveForecast, fromList = false) => {
     setSelectedLive(lf);
     setShow24hWeather(false);
     setSheetDragY(0);
     setFireSheetOpen(true);
+    if (fromList) {
+      setShowFireList(false);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   }, []);
 
-  const handleOpenAuditFire = useCallback((vr: VerifiedRound) => {
+  const handleOpenAuditFire = useCallback((vr: VerifiedRound, fromList = false) => {
     setSelectedAudit(vr);
     setSheetDragY(0);
     setFireSheetOpen(true);
+    if (fromList) {
+      setShowFireList(false);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
   }, []);
 
   const handleCloseSheet = useCallback(() => {
@@ -549,7 +557,7 @@ export default function FireSpreadDashboard() {
                           <button
                             key={lf.cluster_id}
                             type="button"
-                            onClick={() => handleOpenLiveFire(lf)}
+                            onClick={() => handleOpenLiveFire(lf, true)}
                             className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
                               active ? "bg-white/8" : "hover:bg-white/4"
                             }`}
@@ -578,7 +586,7 @@ export default function FireSpreadDashboard() {
                           <button
                             key={vr.round_id}
                             type="button"
-                            onClick={() => handleOpenAuditFire(vr)}
+                            onClick={() => handleOpenAuditFire(vr, true)}
                             className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
                               active ? "bg-emerald-500/12" : "hover:bg-white/4"
                             }`}
