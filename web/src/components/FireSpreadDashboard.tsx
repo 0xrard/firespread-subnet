@@ -145,6 +145,7 @@ export default function FireSpreadDashboard() {
   const [selectedMinerUid, setSelectedMinerUid] = useState<number | "consensus">("consensus");
   const [auditReveal, setAuditReveal] = useState<number>(85);
   const [show24hWeather, setShow24hWeather] = useState(false);
+  const [showFireList, setShowFireList] = useState(false);
   const [fireSheetOpen, setFireSheetOpen] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
@@ -498,76 +499,106 @@ export default function FireSpreadDashboard() {
             </div>
           </section>
 
-          {/* Right 4 cols: Clean Active Fire List (Detail sheet opens on tap like Google Maps!) */}
+          {/* Right 4 cols: Collapsible Region Fire List (ready for multi-region expansion!) */}
           <aside className="flex flex-col gap-3 lg:col-span-4">
-            <div className="flex-1 rounded-2xl border border-white/10 bg-[#11141c] p-4">
-              <div className="mb-2.5 flex items-center justify-between">
-                <h2 className="text-xs font-semibold text-zinc-300">
-                  {mapMode === "live"
-                    ? `Active Fires in Australia (${snapshot.live_forecasts.length})`
-                    : `Past Fires Verified by NASA (${nonVoidRounds.length})`}
-                </h2>
-                <span className="text-[11px] text-zinc-500">Tap for details</span>
-              </div>
+            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-3.5 sm:p-4">
+              <button
+                type="button"
+                onClick={() => setShowFireList((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+                aria-expanded={showFireList}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        mapMode === "live" ? "bg-orange-400" : "bg-emerald-400"
+                      }`}
+                    />
+                    <h2 className="text-xs font-semibold text-zinc-200">
+                      {mapMode === "live"
+                        ? `Active Fires in Australia (${snapshot.live_forecasts.length})`
+                        : `Past Fires Verified by NASA (${nonVoidRounds.length})`}
+                    </h2>
+                  </div>
+                  {!showFireList && (
+                    <p className="mt-1 truncate pl-4 text-[11px] text-zinc-400">
+                      {mapMode === "live"
+                        ? selectedLive?.location_name || selectedLive?.region || "Tap to browse locations"
+                        : selectedAudit?.location_name || selectedAudit?.region || "Tap to browse verified fires"}
+                    </p>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-zinc-400">
+                  <span>{showFireList ? "Hide" : "Show"}</span>
+                  {showFireList ? (
+                    <ChevronUp className="h-4 w-4 text-zinc-400" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-zinc-400" />
+                  )}
+                </div>
+              </button>
 
-              <div className="flex max-h-[540px] flex-col divide-y divide-white/6 overflow-y-auto">
-                {mapMode === "live"
-                  ? snapshot.live_forecasts.map((lf) => {
-                      const active = selectedLive?.cluster_id === lf.cluster_id;
-                      const rh = riskHeadline(lf.risk_level);
-                      return (
-                        <button
-                          key={lf.cluster_id}
-                          type="button"
-                          onClick={() => handleOpenLiveFire(lf)}
-                          className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
-                            active ? "bg-white/8" : "hover:bg-white/4"
-                          }`}
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <span className={`h-2 w-2 shrink-0 rounded-full ${rh.dot}`} />
+              {showFireList && (
+                <div className="mt-3 flex max-h-[420px] flex-col divide-y divide-white/6 overflow-y-auto border-t border-white/8 pt-2">
+                  {mapMode === "live"
+                    ? snapshot.live_forecasts.map((lf) => {
+                        const active = selectedLive?.cluster_id === lf.cluster_id;
+                        const rh = riskHeadline(lf.risk_level);
+                        return (
+                          <button
+                            key={lf.cluster_id}
+                            type="button"
+                            onClick={() => handleOpenLiveFire(lf)}
+                            className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
+                              active ? "bg-white/8" : "hover:bg-white/4"
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span className={`h-2 w-2 shrink-0 rounded-full ${rh.dot}`} />
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-medium text-white">
+                                  {lf.location_name || lf.region}
+                                </div>
+                                <div className="text-[11px] text-zinc-400">
+                                  {rh.title} · Wind {degToCompass(lf.weather.wind_to_deg)}{" "}
+                                  {lf.weather.wind_speed_kmh.toFixed(0)} km/h
+                                </div>
+                              </div>
+                            </div>
+                            {active && (
+                              <span className="shrink-0 text-[10px] font-medium text-orange-300">On map</span>
+                            )}
+                          </button>
+                        );
+                      })
+                    : nonVoidRounds.slice(0, 12).map((vr) => {
+                        const active = selectedAudit?.round_id === vr.round_id;
+                        return (
+                          <button
+                            key={vr.round_id}
+                            type="button"
+                            onClick={() => handleOpenAuditFire(vr)}
+                            className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
+                              active ? "bg-emerald-500/12" : "hover:bg-white/4"
+                            }`}
+                          >
                             <div className="min-w-0">
                               <div className="truncate text-xs font-medium text-white">
-                                {lf.location_name || lf.region}
+                                {vr.location_name || vr.region}
                               </div>
                               <div className="text-[11px] text-zinc-400">
-                                {rh.title} · Wind {degToCompass(lf.weather.wind_to_deg)}{" "}
-                                {lf.weather.wind_speed_kmh.toFixed(0)} km/h
+                                Checked {vr.horizon_hours.toFixed(0)}h later by NASA
                               </div>
                             </div>
-                          </div>
-                          {active && (
-                            <span className="shrink-0 text-[10px] font-medium text-orange-300">On map</span>
-                          )}
-                        </button>
-                      );
-                    })
-                  : nonVoidRounds.slice(0, 12).map((vr) => {
-                      const active = selectedAudit?.round_id === vr.round_id;
-                      return (
-                        <button
-                          key={vr.round_id}
-                          type="button"
-                          onClick={() => handleOpenAuditFire(vr)}
-                          className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
-                            active ? "bg-emerald-500/12" : "hover:bg-white/4"
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-white">
-                              {vr.location_name || vr.region}
-                            </div>
-                            <div className="text-[11px] text-zinc-400">
-                              Checked {vr.horizon_hours.toFixed(0)}h later by NASA
-                            </div>
-                          </div>
-                          <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300">
-                            +{Math.round(vr.consensus_skill_vs_static * 100)}%
-                          </span>
-                        </button>
-                      );
-                    })}
-              </div>
+                            <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300">
+                              +{Math.round(vr.consensus_skill_vs_static * 100)}%
+                            </span>
+                          </button>
+                        );
+                      })}
+                </div>
+              )}
             </div>
           </aside>
 
@@ -992,20 +1023,18 @@ export default function FireSpreadDashboard() {
       )}
 
       {/* Minimal Safety Disclaimer & Live Sync Status Footer */}
-      <footer className="mt-auto border-t border-white/6 bg-[#090b10] px-4 py-3.5 text-center text-[11px] text-zinc-500">
+      <footer className="mt-auto border-t border-white/6 bg-[#090b10] px-4 py-3 text-center text-[10.5px] text-zinc-500">
         <div className="mx-auto flex max-w-[1440px] flex-col items-center gap-1">
-          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-zinc-400">
+          <div className="flex flex-wrap items-center justify-center gap-x-2 text-zinc-400">
             <span className="inline-flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              Last synced {formatUpdatedAgo(snapshot.generated_at_utc).replace("Updated ", "")}
+              Synced {formatUpdatedAgo(snapshot.generated_at_utc).replace("Updated ", "")}
             </span>
             <span>·</span>
-            <span>{dataSource === "supabase" ? "Live Supabase Feed" : "Bundled Snapshot"}</span>
-            <span>·</span>
-            <span>NASA VIIRS NOAA-20/21 (~6–12h satellite cycle)</span>
+            <span>{dataSource === "supabase" ? "Live NASA VIIRS" : "Snapshot"} (~6–12h cycle)</span>
           </div>
-          <p className="max-w-3xl text-[10px] leading-relaxed text-zinc-500">
-            Disclaimer: FireSpread provides experimental AI wildfire spread probabilities (1 km resolution) for research and situational awareness only — not for life-safety or evacuation decisions. Always follow official warnings from Australian state fire &amp; emergency services (NSW RFS, VicEmergency/CFA, SA CFS, Emergency WA/DFES, QFES, NT PFES).
+          <p className="text-[10px] text-zinc-500">
+            Experimental AI forecast — not an official emergency alert. Follow local fire authorities.
           </p>
         </div>
       </footer>
