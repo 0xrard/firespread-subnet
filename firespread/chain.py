@@ -5,8 +5,51 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import ipaddress
+
 import bittensor as bt
 from bittensor.wallet import Wallet
+
+
+def is_public_routable_ip(ip_str: str) -> bool:
+    """Return True iff ip_str is a valid globally routable public IPv4/IPv6 address (SSRF defense B-07)."""
+    if not ip_str:
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str.strip())
+    except ValueError:
+        return False
+    if (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    ):
+        return False
+    return bool(getattr(addr, "is_global", True))
+
+
+def validate_axon_endpoint(ip: str, port: int, allow_private: bool = False) -> str | None:
+    """Validate IP and TCP port (1..65535) before constructing a miner HTTP URL."""
+    try:
+        p = int(port)
+    except (TypeError, ValueError):
+        return None
+    if p < 1 or p > 65535:
+        return None
+    ip_clean = str(ip or "").strip()
+    if not ip_clean or ip_clean in {"0.0.0.0", "::"}:
+        return None
+    try:
+        addr = ipaddress.ip_address(ip_clean)
+    except ValueError:
+        return None
+    if not allow_private and not is_public_routable_ip(ip_clean):
+        return None
+    host = f"[{addr.compressed}]" if addr.version == 6 else addr.compressed
+    return f"http://{host}:{p}"
 
 
 @dataclass
@@ -72,21 +115,45 @@ class BittensorChainClient:
                     "dividends": float(getattr(n, "dividends", 0.0)),
                     "emission": str(getattr(n, "emission", "0")),
                     "total_stake": str(getattr(n, "total_stake", "0")),
+                    "validator_permit": bool(getattr(n, "validator_permit", False)),
                     "axon_ip": axon_ip,
                     "axon_port": axon_port,
                 }
             )
         return rows
 
-    def discover_axon_endpoints(self, netuid: int | None = None) -> dict[int, str]:
-        """Return `{uid: 'http://ip:port'}` for all registered miners advertising a routable Axon on-chain."""
+    def discover_axon_endpoints(
+        self,
+        netuid: int | None = None,
+        allow_private: bool = False,
+    ) -> dict[int, str]:
+        """Return `{uid: 'http://ip:port'}` for registered miners with validated public Axons (B-07)."""
         endpoints: dict[int, str] = {}
         for row in self.get_metagraph_summary(netuid=netuid):
-            ip = row.get("axon_ip", "")
-            port = int(row.get("axon_port", 0))
-            if ip and ip not in {"0.0.0.0", "::"} and port > 0:
-                endpoints[int(row["uid"])] = f"http://{ip}:{port}"
+            url = validate_axon_endpoint(
+                ip=str(row.get("axon_ip", "")),
+                port=int(row.get("axon_port", 0) or 0),
+                allow_private=allow_private,
+            )
+            if url is not None:
+                endpoints[int(row["uid"])] = url
         return endpoints
+
+    def discover_validator_hotkeys(self, netuid: int | None = None, min_stake: float = 0.0) -> set[str]:
+        """Return ss58 hotkeys holding validator_permit (or stake >= min_stake) on metagraph (B-03)."""
+        allowed: set[str] = set()
+        for row in self.get_metagraph_summary(netuid=netuid):
+            hk = str(row.get("hotkey", "")).strip()
+            if not hk:
+                continue
+            has_permit = bool(row.get("validator_permit", False))
+            try:
+                stake_val = float(str(row.get("total_stake", "0")).replace("τ", "").strip() or 0.0)
+            except ValueError:
+                stake_val = 0.0
+            if has_permit or (min_stake > 0.0 and stake_val >= min_stake) or int(row.get("uid", -1)) == 0:
+                allowed.add(hk)
+        return allowed
 
     def serve_axon(self, ip: str, port: int, netuid: int | None = None) -> dict[str, Any]:
         """Publish this miner's HTTP endpoint on-chain using Bittensor v11 `bt.ServeAxon`."""

@@ -8,8 +8,35 @@ from typing import Any
 
 import httpx
 
-from firespread.config import CELL_SIZE_KM, GRID_RADIUS_KM, GRID_SIZE, OPEN_METEO_ELEVATION_URL, OPEN_METEO_FORECAST_URL
+from firespread.config import (
+    CELL_SIZE_KM,
+    GRID_RADIUS_KM,
+    GRID_SIZE,
+    MAX_WEATHER_BYTES,
+    OPEN_METEO_ELEVATION_URL,
+    OPEN_METEO_FORECAST_URL,
+)
 from firespread.protocol import WeatherContext
+
+
+def _read_bounded_json(resp: httpx.Response, max_bytes: int = MAX_WEATHER_BYTES) -> Any:
+    cl = resp.headers.get("content-length")
+    if cl is not None:
+        try:
+            if int(cl) > max_bytes:
+                raise RuntimeError(f"Upstream response exceeds {max_bytes} byte safety cap")
+        except ValueError:
+            pass
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in resp.iter_bytes():
+        total += len(chunk)
+        if total > max_bytes:
+            raise RuntimeError(f"Upstream response exceeded {max_bytes} byte safety cap")
+        chunks.append(chunk)
+    import json
+
+    return json.loads(b"".join(chunks).decode("utf-8"))
 
 
 def _parse_hourly_series(payload: dict[str, Any]) -> dict[datetime, dict[str, float]]:
@@ -24,7 +51,10 @@ def _parse_hourly_series(payload: dict[str, Any]) -> dict[datetime, dict[str, fl
 
     out: dict[datetime, dict[str, float]] = {}
     for i, ts in enumerate(times):
-        dt = datetime.strptime(ts, "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        try:
+            dt = datetime.strptime(ts, "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
         out[dt] = {
             "temp": float(temps[i] if i < len(temps) and temps[i] is not None else 28.0),
             "rh": float(rhs[i] if i < len(rhs) and rhs[i] is not None else 35.0),
@@ -42,12 +72,7 @@ def fetch_weather_batch(
     forecast_days: int = 2,
     timeout_s: float = 25.0,
 ) -> dict[tuple[float, float], dict[datetime, dict[str, float]]]:
-    """Fetch hourly weather for multiple coordinates using 0.1-deg spatial deduplication and per-cell cache.
-
-    Open-Meteo's global NWP grid is ~0.1-0.25 deg (~11-25 km), so snapping requests to 0.1 deg
-    collapses adjacent wildfire sub-clusters into 2-4 unique API points instead of 12+, cutting
-    weighted API cost by ~70% and making per-cell caching resilient to small cluster centroid shifts.
-    """
+    """Fetch hourly weather for multiple coordinates using 0.1-deg spatial deduplication and bounded cache."""
     if not coords:
         return {}
     import json
@@ -55,7 +80,6 @@ def fetch_weather_batch(
     from pathlib import Path
 
     unique = list(dict.fromkeys((round(la, 3), round(lo, 3)) for la, lo in coords))
-    # Map each exact coordinate to its 0.1-deg meteorological cell
     cell_for: dict[tuple[float, float], tuple[float, float]] = {
         c: (round(c[0], 1), round(c[1], 1)) for c in unique
     }
@@ -70,7 +94,6 @@ def fetch_weather_batch(
         existing_cache = {}
 
     now_ts = time.time()
-    # Unpack both per-cell keys and any legacy multi-coord batch keys from disk cache
     known_cached_pts: list[tuple[float, float, float, Any]] = []
     for k, ent in existing_cache.items():
         if not isinstance(ent, dict) or "data" not in ent:
@@ -106,7 +129,7 @@ def fetch_weather_batch(
             if age_s < 2400:  # 40 min fresh TTL
                 cell_raw[cell] = entry["data"]
                 continue
-            if age_s < 86400:  # 24h stale fallback
+            if age_s < 43200:  # 12h max stale fallback (B-09)
                 stale_cells[cell] = entry["data"]
         missing_cells.append(cell)
 
@@ -126,19 +149,25 @@ def fetch_weather_batch(
         fetched: Any = None
         for attempt in range(3):
             try:
-                with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.1"}) as client:
-                    resp = client.get(OPEN_METEO_FORECAST_URL, params=params)
-                    if resp.status_code == 429:
-                        if "daily" in resp.text.lower():
-                            last_exc = RuntimeError(f"Open-Meteo daily IP quota reached: {resp.text[:160]}")
-                            break
-                        if attempt < 2:
-                            retry_after = float(resp.headers.get("Retry-After", 0) or 0)
-                            time.sleep(max(retry_after, 6.0 * (attempt + 1)))
-                            continue
-                    resp.raise_for_status()
-                    fetched = resp.json()
-                    break
+                with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.2"}) as client:
+                    with client.stream("GET", OPEN_METEO_FORECAST_URL, params=params) as resp:
+                        if resp.status_code == 429:
+                            err_body = resp.read().decode("utf-8", errors="ignore")[:256]
+                            if "daily" in err_body.lower():
+                                last_exc = RuntimeError(f"Open-Meteo daily IP quota reached: {err_body[:160]}")
+                                break
+                            if attempt < 2:
+                                try:
+                                    retry_after = float(resp.headers.get("Retry-After", 0) or 0)
+                                except ValueError:
+                                    retry_after = 0.0
+                                # B-10: Clamp Retry-After strictly to [1.0, 30.0]s so upstream cannot stall validator
+                                sleep_s = min(30.0, max(1.0, retry_after, 6.0 * (attempt + 1)))
+                                time.sleep(sleep_s)
+                                continue
+                        resp.raise_for_status()
+                        fetched = _read_bounded_json(resp, MAX_WEATHER_BYTES)
+                        break
             except Exception as exc:
                 last_exc = exc
                 if attempt < 2:
@@ -156,7 +185,7 @@ def fetch_weather_batch(
             except Exception:
                 pass
         else:
-            # Fall back cleanly to stale per-cell cache or nearest cached Australian station
+            # B-09: Tightened fallback caps — max 12h age and max 1.5 deg (~150 km) radius
             for cell in missing_cells:
                 if cell in stale_cells:
                     cell_raw[cell] = stale_cells[cell]
@@ -164,10 +193,10 @@ def fetch_weather_batch(
                 nearest_item = None
                 best_d = 999.0
                 for cla, clo, ts_val, item in known_cached_pts:
-                    if now_ts - ts_val > 172800:  # ignore >48h old
+                    if now_ts - ts_val > 43200:  # ignore >12h old
                         continue
                     d = math.hypot(cla - cell[0], clo - cell[1])
-                    if d < best_d and d <= 12.0:
+                    if d < best_d and d <= 1.5:
                         best_d = d
                         nearest_item = item
                 if nearest_item is not None:
@@ -183,12 +212,34 @@ def fetch_weather_batch(
     return result
 
 
+def summarize_cloud_at_t1(
+    series: dict[datetime, dict[str, float]],
+    t1_dt: datetime,
+    half_window_hours: float = 1.0,
+) -> tuple[float, str]:
+    """Evaluate cloud cover specifically around the T1 satellite overpass (T1 +/- 1h) (B-09).
+
+    Returns (cloud_cover_pct, cloud_data_status) where status is 'observed' or 'unknown'.
+    Never fabricates a low cloud percentage when meteorological data is missing.
+    """
+    if not series:
+        return 0.0, "unknown"
+    t1_utc = t1_dt.astimezone(timezone.utc) if t1_dt.tzinfo else t1_dt.replace(tzinfo=timezone.utc)
+    lo = t1_utc - timedelta(hours=half_window_hours)
+    hi = t1_utc + timedelta(hours=half_window_hours)
+    vals = [float(v["cloud"]) for t, v in series.items() if lo <= t <= hi and math.isfinite(float(v.get("cloud", float("nan"))))]
+    if not vals:
+        return 0.0, "unknown"
+    # Use the maximum cloud cover within T1 +/- 1h so a 100% overcast overpass is never masked by averaging
+    return round(max(vals), 1), "observed"
+
+
 def summarize_weather_window(
     series: dict[datetime, dict[str, float]],
     start_dt: datetime,
     end_dt: datetime,
 ) -> WeatherContext:
-    """Aggregate meteorological vectors across [start_dt, end_dt]."""
+    """Aggregate meteorological vectors across [start_dt, end_dt] with T1-specific cloud evaluation (B-09)."""
     vals = [v for t, v in series.items() if start_dt <= t <= end_dt]
     if not vals:
         return WeatherContext(
@@ -198,8 +249,10 @@ def summarize_weather_window(
             wind_to_deg=135.0,
             ux=9.9,
             uy=-9.9,
-            cloud_cover_pct=10.0,
+            cloud_cover_pct=0.0,
             precip_mm=0.0,
+            antecedent_rain_72h_mm=0.0,
+            cloud_data_status="unknown",
         )
 
     # Meteorological wind_direction_10m is FROM direction; fire spreads TOWARD (+180 deg)
@@ -210,6 +263,7 @@ def summarize_weather_window(
 
     pre_start = start_dt - timedelta(hours=72)
     rain_72h = sum(v["precip"] for t, v in series.items() if pre_start <= t < start_dt)
+    t1_cloud, cloud_status = summarize_cloud_at_t1(series, end_dt)
 
     return WeatherContext(
         temp_c=sum(v["temp"] for v in vals) / len(vals),
@@ -218,9 +272,10 @@ def summarize_weather_window(
         wind_to_deg=wind_to_deg,
         ux=ux,
         uy=uy,
-        cloud_cover_pct=sum(v["cloud"] for v in vals) / len(vals),
+        cloud_cover_pct=t1_cloud,
         precip_mm=sum(v["precip"] for v in vals),
         antecedent_rain_72h_mm=rain_72h,
+        cloud_data_status=cloud_status,
     )
 
 
@@ -396,14 +451,14 @@ def fetch_elevation_grid(
     if not _ELEV_MEM_CACHE:
         _ELEV_MEM_CACHE.update(_load_elev_cache())
 
-    cache_key = f"{center_lat:.2f},{center_lon:.2f},{grid_size}"
+    cache_key = f"{center_lat:.4f},{center_lon:.4f},{grid_size}"
     if cache_key in _ELEV_MEM_CACHE:
         return _ELEV_MEM_CACHE[cache_key]
 
     radius = grid_size // 2
     cos_lat = max(0.1, math.cos(math.radians(center_lat)))
 
-    # Select exact 1 km cells to query (within 6.2 km of T0 hotspots, or inner 9x9 if no T0 grid given)
+    # Sample ALL cells inside the active <=5.5 km scoring ROI (B-12: no arbitrary 100-point truncation!)
     query_coords: list[tuple[int, int, float, float]] = []
     fire_cells = (
         [(fx, fy) for fy in range(grid_size) for fx in range(grid_size) if fire_grid_t0[fy][fx] > 0.0]
@@ -417,15 +472,10 @@ def fetch_elevation_grid(
         dy_km = (y - radius) * cell_size_km
         lat = center_lat + dy_km / 111.32
         for x in range(grid_size):
-            if min(math.hypot(x - fx, y - fy) for fx, fy in fire_cells) <= 6.2:
+            if min(math.hypot(x - fx, y - fy) for fx, fy in fire_cells) <= 5.5:
                 dx_km = (x - radius) * cell_size_km
                 lon = center_lon + dx_km / (111.32 * cos_lat)
                 query_coords.append((x, y, lat, lon))
-
-    # Cap at 100 closest points so EVERY cluster finishes in 1 single fast HTTP request
-    if len(query_coords) > 100:
-        query_coords.sort(key=lambda item: min(math.hypot(item[0] - fx, item[1] - fy) for fx, fy in fire_cells))
-        query_coords = query_coords[:100]
 
     out = [[10.0 for _ in range(grid_size)] for _ in range(grid_size)]
     if not query_coords:
@@ -433,31 +483,38 @@ def fetch_elevation_grid(
 
     import time
 
-    all_ok = False
+    all_ok = True
     try:
-        time.sleep(0.4)
-        with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.1"}) as client:
-            for attempt in range(2):
-                try:
-                    resp = client.get(
-                        OPEN_METEO_ELEVATION_URL,
-                        params={
-                            "latitude": ",".join(f"{lat:.4f}" for _, _, lat, _ in query_coords),
-                            "longitude": ",".join(f"{lon:.4f}" for _, _, _, lon in query_coords),
-                        },
-                    )
-                    if resp.status_code == 429 and attempt == 0:
-                        time.sleep(10)
+        with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.2"}) as client:
+            for start_i in range(0, len(query_coords), 100):
+                batch = query_coords[start_i : start_i + 100]
+                batch_ok = False
+                time.sleep(0.25)
+                for attempt in range(2):
+                    try:
+                        with client.stream(
+                            "GET",
+                            OPEN_METEO_ELEVATION_URL,
+                            params={
+                                "latitude": ",".join(f"{lat:.4f}" for _, _, lat, _ in batch),
+                                "longitude": ",".join(f"{lon:.4f}" for _, _, _, lon in batch),
+                            },
+                        ) as resp:
+                            if resp.status_code == 429 and attempt == 0:
+                                time.sleep(5.0)
+                                continue
+                            resp.raise_for_status()
+                            payload = _read_bounded_json(resp, MAX_WEATHER_BYTES)
+                        raw = payload.get("elevation") if isinstance(payload, dict) else None
+                        if isinstance(raw, list) and len(raw) == len(batch):
+                            for (x, y, _, _), val in zip(batch, raw):
+                                out[y][x] = round(float(val) if val is not None else 0.0, 1)
+                            batch_ok = True
+                            break
+                    except Exception:
                         continue
-                    resp.raise_for_status()
-                    raw = resp.json().get("elevation")
-                    if isinstance(raw, list) and len(raw) == len(query_coords):
-                        for (x, y, _, _), val in zip(query_coords, raw):
-                            out[y][x] = round(float(val) if val is not None else 0.0, 1)
-                        all_ok = True
-                        break
-                except Exception:
-                    continue
+                if not batch_ok:
+                    all_ok = False
     except Exception:
         all_ok = False
 

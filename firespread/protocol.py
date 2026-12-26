@@ -4,8 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any
+
+
+def generate_round_id(cluster_id: str, t0_dt: datetime, prefix: str = "") -> str:
+    """Create a round_id containing an unpredictable 32-bit validator nonce."""
+    nonce = secrets.token_hex(4)
+    ts = t0_dt.astimezone(timezone.utc).strftime("%Y%m%d%H%M")
+    base = f"{prefix}{cluster_id}-{ts}-{nonce}" if prefix else f"{cluster_id}-{ts}-{nonce}"
+    return base
 
 
 @dataclass
@@ -19,6 +29,7 @@ class WeatherContext:
     cloud_cover_pct: float
     precip_mm: float = 0.0
     antecedent_rain_72h_mm: float = 0.0
+    cloud_data_status: str = "observed"  # "observed" | "stale_cache" | "unknown"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -31,6 +42,7 @@ class WeatherContext:
             "cloud_cover_pct": round(self.cloud_cover_pct, 1),
             "precip_mm": round(self.precip_mm, 2),
             "antecedent_rain_72h_mm": round(self.antecedent_rain_72h_mm, 2),
+            "cloud_data_status": self.cloud_data_status,
         }
 
 
@@ -54,6 +66,23 @@ class FireChallenge:
     active_pixel_count: int = 0
     max_frp: float = 0.0
     location_name: str = ""
+    nonce: str = ""
+    deadline_utc: str = ""
+    netuid: int = 781
+    validator_hotkey: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.nonce:
+            self.nonce = secrets.token_hex(8)
+        if not self.deadline_utc and self.t0_utc:
+            try:
+                t0_dt = datetime.fromisoformat(self.t0_utc)
+                if t0_dt.tzinfo is None:
+                    t0_dt = t0_dt.replace(tzinfo=timezone.utc)
+                dl = t0_dt + timedelta(hours=max(0.5, float(self.horizon_hours))) - timedelta(minutes=30)
+                self.deadline_utc = dl.isoformat()
+            except Exception:
+                self.deadline_utc = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -73,7 +102,16 @@ class FireChallenge:
             "weather": self.weather.to_dict(),
             "active_pixel_count": self.active_pixel_count,
             "max_frp": round(self.max_frp, 2),
+            "nonce": self.nonce,
+            "deadline_utc": self.deadline_utc,
+            "netuid": int(self.netuid),
+            "validator_hotkey": self.validator_hotkey,
         }
+
+    def compute_challenge_hash(self) -> str:
+        """Canonical SHA-256 hash binding the full challenge content, nonce, validator, and netuid."""
+        raw = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()
 
 
 @dataclass
@@ -89,6 +127,11 @@ class MinerForecast:
     latency_ms: float
     submitted_at_utc: str
     commitment_hash: str = ""
+    source: str = "local"                 # "remote" | "local" | "missing"
+    arrival_ms: float | None = None       # Monotonic arrival offset from shared fan-out start
+    signature: str = ""
+    challenge_hash: str = ""
+    received_at_utc: str = ""
 
     def compute_commitment_hash(self) -> str:
         """Deterministic SHA-256 commitment sealing the forecast prior to satellite overpass."""
@@ -107,6 +150,80 @@ class MinerForecast:
     def __post_init__(self) -> None:
         if not self.commitment_hash:
             self.commitment_hash = self.compute_commitment_hash()
+        if self.arrival_ms is None:
+            self.arrival_ms = float(self.latency_ms)
+
+
+@dataclass
+class ForecastReceipt:
+    """Validator-side pre-outcome commitment receipt stored before satellite overpass T1."""
+
+    round_id: str
+    challenge_hash: str
+    cluster_id: str
+    t0_utc: str
+    horizon_hours: float
+    deadline_utc: str
+    uid: int
+    hotkey: str
+    miner_name: str
+    model_family: str
+    commitment_hash: str
+    signature: str
+    submitted_at_utc: str
+    received_at_utc: str
+    latency_ms: float
+    arrival_ms: float
+    source: str
+    prob_grid: list[list[float]]
+    commit_block: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "round_id": self.round_id,
+            "challenge_hash": self.challenge_hash,
+            "cluster_id": self.cluster_id,
+            "t0_utc": self.t0_utc,
+            "horizon_hours": round(self.horizon_hours, 2),
+            "deadline_utc": self.deadline_utc,
+            "uid": int(self.uid),
+            "hotkey": self.hotkey,
+            "miner_name": self.miner_name,
+            "model_family": self.model_family,
+            "commitment_hash": self.commitment_hash,
+            "signature": self.signature,
+            "submitted_at_utc": self.submitted_at_utc,
+            "received_at_utc": self.received_at_utc,
+            "latency_ms": round(self.latency_ms, 2),
+            "arrival_ms": round(self.arrival_ms, 2),
+            "source": self.source,
+            "prob_grid": self.prob_grid,
+            "commit_block": self.commit_block,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ForecastReceipt":
+        return cls(
+            round_id=str(data["round_id"]),
+            challenge_hash=str(data["challenge_hash"]),
+            cluster_id=str(data["cluster_id"]),
+            t0_utc=str(data["t0_utc"]),
+            horizon_hours=float(data["horizon_hours"]),
+            deadline_utc=str(data["deadline_utc"]),
+            uid=int(data["uid"]),
+            hotkey=str(data["hotkey"]),
+            miner_name=str(data["miner_name"]),
+            model_family=str(data["model_family"]),
+            commitment_hash=str(data["commitment_hash"]),
+            signature=str(data.get("signature", "")),
+            submitted_at_utc=str(data["submitted_at_utc"]),
+            received_at_utc=str(data["received_at_utc"]),
+            latency_ms=float(data["latency_ms"]),
+            arrival_ms=float(data.get("arrival_ms", data["latency_ms"])),
+            source=str(data.get("source", "local")),
+            prob_grid=data["prob_grid"],
+            commit_block=data.get("commit_block"),
+        )
 
 
 @dataclass
@@ -128,6 +245,7 @@ class MinerScoreDetail:
     normalized_weight: float
     latency_ms: float
     commitment_hash: str
+    source: str = "local"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -148,6 +266,7 @@ class MinerScoreDetail:
             "normalized_weight": round(self.normalized_weight, 5),
             "latency_ms": round(self.latency_ms, 2),
             "commitment_hash": self.commitment_hash,
+            "source": self.source,
         }
 
 
@@ -184,6 +303,9 @@ class RoundSettlement:
     set_weights_tx: str | None = None
     location_name: str = ""
     t0_anchors: dict[str, list[float]] = field(default_factory=dict)
+    cloud_data_status: str = "observed"
+    commit_block_estimated: bool = False
+    settlement_mode: str = "pre_committed"  # "pre_committed" | "historical_bootstrap"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -199,6 +321,7 @@ class RoundSettlement:
             "voided": self.voided,
             "void_reason": self.void_reason,
             "cloud_cover_pct": round(self.cloud_cover_pct, 1),
+            "cloud_data_status": self.cloud_data_status,
             "roi_cell_count": self.roi_cell_count,
             "t0_fire_cells": self.t0_fire_cells,
             "t1_fire_cells": self.t1_fire_cells,
@@ -214,6 +337,8 @@ class RoundSettlement:
             "miner_scores": [m.to_dict() for m in self.miner_scores],
             "commit_block": self.commit_block,
             "settle_block": self.settle_block,
+            "commit_block_estimated": self.commit_block_estimated,
             "set_weights_tx": self.set_weights_tx,
+            "settlement_mode": self.settlement_mode,
             "t0_anchors": self.t0_anchors,
         }

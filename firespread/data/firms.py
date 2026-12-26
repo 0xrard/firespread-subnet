@@ -11,7 +11,14 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from firespread.config import AUSTRALIA_BOUNDS, FIRMS_FEEDS_24H, FIRMS_FEEDS_7D, RegionBounds, infer_au_state
+from firespread.config import (
+    AUSTRALIA_BOUNDS,
+    FIRMS_FEEDS_24H,
+    FIRMS_FEEDS_7D,
+    MAX_FIRMS_BYTES,
+    RegionBounds,
+    infer_au_state,
+)
 
 
 @dataclass(frozen=True)
@@ -72,35 +79,55 @@ def fetch_firms_detections(
     window: str = "7d",
     bounds: RegionBounds = AUSTRALIA_BOUNDS,
     timeout_s: float = 25.0,
+    max_bytes: int = MAX_FIRMS_BYTES,
 ) -> list[FireDetection]:
-    """Fetch keyless NOAA-20 & NOAA-21 VIIRS 375m detections from NASA LANCE FIRMS."""
+    """Fetch keyless NOAA-20 & NOAA-21 VIIRS 375m detections with per-feed fault isolation and byte cap (B-10)."""
     feeds = FIRMS_FEEDS_7D if window == "7d" else FIRMS_FEEDS_24H
     detections: list[FireDetection] = []
+    succeeded_feeds = 0
+    last_exc: Exception | None = None
 
-    with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.1"}) as client:
+    with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.2"}) as client:
         for sat_name, url in feeds:
-            resp = client.get(url)
-            resp.raise_for_status()
-            reader = csv.DictReader(io.StringIO(resp.text))
+            try:
+                with client.stream("GET", url) as resp:
+                    resp.raise_for_status()
+                    chunks: list[bytes] = []
+                    total = 0
+                    for chunk in resp.iter_bytes():
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise RuntimeError(f"FIRMS feed {sat_name} exceeded {max_bytes} byte cap")
+                        chunks.append(chunk)
+                text = b"".join(chunks).decode("utf-8", errors="replace")
+                succeeded_feeds += 1
+            except Exception as exc:
+                last_exc = exc
+                continue
+
+            reader = csv.DictReader(io.StringIO(text))
             for row in reader:
                 try:
                     lat = float(row["latitude"])
                     lon = float(row["longitude"])
-                except (KeyError, ValueError):
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if not (math.isfinite(lat) and math.isfinite(lon)):
                     continue
                 if not (bounds.min_lat <= lat <= bounds.max_lat and bounds.min_lon <= lon <= bounds.max_lon):
                     continue
                 conf = (row.get("confidence") or "").strip().lower()
                 if conf in ("low", "l"):
                     continue
-                # Filter out known non-vegetation static anomalies if present (MODIS type != 0)
                 ftype = (row.get("type") or "0").strip()
                 if ftype not in ("", "0"):
                     continue
                 try:
                     dt = parse_firms_dt(row["acq_date"], row["acq_time"])
                     frp = float(row.get("frp") or 0.0)
-                except (KeyError, ValueError):
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if not math.isfinite(frp) or frp < 0.0:
                     continue
                 detections.append(
                     FireDetection(
@@ -113,6 +140,9 @@ def fetch_firms_detections(
                         daynight=(row.get("daynight") or "D").strip(),
                     )
                 )
+
+    if succeeded_feeds == 0 and last_exc is not None:
+        raise RuntimeError(f"All NASA FIRMS feeds failed: {last_exc}") from last_exc
 
     detections.sort(key=lambda d: d.dt)
     return detections

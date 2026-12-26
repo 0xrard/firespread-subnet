@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
 import httpx
+
+_SAFE_CLUSTER_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
 
 
 class FireSpreadStorage:
@@ -32,7 +35,8 @@ class FireSpreadStorage:
 
     def write_snapshot(self, payload: dict[str, Any]) -> list[str]:
         written: list[str] = []
-        raw = json.dumps(payload, indent=2)
+        # Strict allow_nan=False prevents invalid NaN/Infinity tokens from ever reaching snapshot JSON (B-08)
+        raw = json.dumps(payload, indent=2, allow_nan=False)
         for p in self.snapshot_paths:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(raw, encoding="utf-8")
@@ -52,6 +56,7 @@ class FireSpreadStorage:
         if not self.supabase_key.startswith("sb_secret_"):
             headers["Authorization"] = f"Bearer {self.supabase_key}"
         status: dict[str, Any] = {"synced": True, "tables": {}}
+        all_ok = True
 
         with httpx.Client(timeout=15.0, headers=headers) as client:
             # 1. Subnet status snapshot
@@ -73,6 +78,7 @@ class FireSpreadStorage:
                     }
                 ],
             )
+            all_ok = all_ok and r1.is_success
             status["tables"]["subnet_status"] = r1.status_code if r1.is_success else f"{r1.status_code}: {r1.text[:160]}"
 
             # 2. Miner leaderboard
@@ -96,9 +102,10 @@ class FireSpreadStorage:
                         for m in miners
                     ],
                 )
+                all_ok = all_ok and r2.is_success
                 status["tables"]["miner_leaderboard"] = r2.status_code if r2.is_success else f"{r2.status_code}: {r2.text[:160]}"
 
-            # 3. Live forecasts (upsert active clusters, then prune extinguished clusters)
+            # 3. Live forecasts (upsert active clusters, then safely prune extinguished clusters)
             live_rows = payload.get("live_forecasts", [])
             if live_rows:
                 r3 = client.post(
@@ -121,14 +128,25 @@ class FireSpreadStorage:
                         for lf in live_rows
                     ],
                 )
+                all_ok = all_ok and r3.is_success
                 status["tables"]["live_forecasts"] = r3.status_code if r3.is_success else f"{r3.status_code}: {r3.text[:160]}"
                 if r3.is_success:
-                    active_ids = ",".join(f'"{lf["cluster_id"]}"' for lf in live_rows)
-                    r_del = client.delete(
-                        f"{self.supabase_url}/rest/v1/live_forecasts",
-                        params={"cluster_id": f"not.in.({active_ids})"},
-                    )
-                    status["tables"]["live_forecasts_prune"] = r_del.status_code
+                    safe_ids = [
+                        str(lf["cluster_id"])
+                        for lf in live_rows
+                        if _SAFE_CLUSTER_ID_RE.match(str(lf.get("cluster_id", "")))
+                    ]
+                    if safe_ids and len(safe_ids) == len(live_rows):
+                        active_ids = ",".join(f'"{cid}"' for cid in safe_ids)
+                        r_del = client.delete(
+                            f"{self.supabase_url}/rest/v1/live_forecasts",
+                            params={"cluster_id": f"not.in.({active_ids})"},
+                        )
+                        all_ok = all_ok and r_del.is_success
+                        status["tables"]["live_forecasts_prune"] = r_del.status_code if r_del.is_success else f"{r_del.status_code}: {r_del.text[:160]}"
+                    else:
+                        all_ok = False
+                        status["tables"]["live_forecasts_prune"] = "skipped_unsafe_cluster_id"
 
             # 4. Verified satellite rounds
             settled = payload.get("verified_rounds", [])
@@ -157,6 +175,8 @@ class FireSpreadStorage:
                         for sr in settled
                     ],
                 )
-                status["tables"]["verified_rounds"] = r4.status_code
+                all_ok = all_ok and r4.is_success
+                status["tables"]["verified_rounds"] = r4.status_code if r4.is_success else f"{r4.status_code}: {r4.text[:160]}"
 
+        status["synced"] = bool(all_ok)
         return status

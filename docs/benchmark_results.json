@@ -1,0 +1,53 @@
+{
+  "source_artifact": "web/public/data/firespread_snapshot.json",
+  "valid_rounds": 18,
+  "voided_rounds": 0,
+  "climatology_baseline_avg_brier": 0.05841,
+  "climatology_baseline_avg_proper_loss": 0.16499,
+  "miners": [
+    {
+      "uid": 1,
+      "miner_name": "EmberML-WindSlope",
+      "model_family": "Calibrated HistGBM (Diurnal + Wind + 90m DEM + Fuel Moisture)",
+      "rounds": 18,
+      "avg_brier": 0.05368,
+      "avg_log_loss": 0.19187,
+      "avg_proper_loss": 0.14293,
+      "pooled_skill_vs_climatology": 0.1335,
+      "normalized_weight": 0.4073
+    },
+    {
+      "uid": 3,
+      "miner_name": "IsotropicKernel-Base",
+      "model_family": "Isotropic Radial Diffusion (No Wind/DEM)",
+      "rounds": 18,
+      "avg_brier": 0.05659,
+      "avg_log_loss": 0.19948,
+      "avg_proper_loss": 0.14907,
+      "pooled_skill_vs_climatology": 0.0964,
+      "normalized_weight": 0.3674
+    },
+    {
+      "uid": 2,
+      "miner_name": "RothermelWind-CA",
+      "model_family": "Rothermel-Inspired Wind & Terrain Advection",
+      "rounds": 18,
+      "avg_brier": 0.05705,
+      "avg_log_loss": 0.20679,
+      "avg_proper_loss": 0.15356,
+      "pooled_skill_vs_climatology": 0.0692,
+      "normalized_weight": 0.2253
+    },
+    {
+      "uid": 4,
+      "miner_name": "LazyStatic-Adversary",
+      "model_family": "Adversary: Lazy Static Persistence",
+      "rounds": 18,
+      "avg_brier": 0.08038,
+      "avg_log_loss": 0.74055,
+      "avg_proper_loss": 0.47558,
+      "pooled_skill_vs_climatology": -1.88,
+      "normalized_weight": 0.0
+    }
+  ]
+}

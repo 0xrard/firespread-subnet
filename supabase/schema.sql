@@ -61,13 +61,28 @@ create table if not exists public.verified_rounds (
   payload jsonb not null
 );
 
--- Enable Row-Level Security with public read-only access for zero-wallet Vercel frontend
+-- Enable & enforce Row-Level Security with strict read-only public access (B-11)
 alter table public.subnet_status enable row level security;
 alter table public.miner_leaderboard enable row level security;
 alter table public.live_forecasts enable row level security;
 alter table public.verified_rounds enable row level security;
 
-create policy "Public read subnet_status" on public.subnet_status for select using (true);
-create policy "Public read miner_leaderboard" on public.miner_leaderboard for select using (true);
-create policy "Public read live_forecasts" on public.live_forecasts for select using (true);
-create policy "Public read verified_rounds" on public.verified_rounds for select using (true);
+alter table public.subnet_status force row level security;
+alter table public.miner_leaderboard force row level security;
+alter table public.live_forecasts force row level security;
+alter table public.verified_rounds force row level security;
+
+revoke insert, update, delete, truncate on public.subnet_status from anon, authenticated;
+revoke insert, update, delete, truncate on public.miner_leaderboard from anon, authenticated;
+revoke insert, update, delete, truncate on public.live_forecasts from anon, authenticated;
+revoke insert, update, delete, truncate on public.verified_rounds from anon, authenticated;
+
+drop policy if exists "Public read subnet_status" on public.subnet_status;
+drop policy if exists "Public read miner_leaderboard" on public.miner_leaderboard;
+drop policy if exists "Public read live_forecasts" on public.live_forecasts;
+drop policy if exists "Public read verified_rounds" on public.verified_rounds;
+
+create policy "Public read subnet_status" on public.subnet_status for select to anon, authenticated using (true);
+create policy "Public read miner_leaderboard" on public.miner_leaderboard for select to anon, authenticated using (true);
+create policy "Public read live_forecasts" on public.live_forecasts for select to anon, authenticated using (true);
+create policy "Public read verified_rounds" on public.verified_rounds for select to anon, authenticated using (true);

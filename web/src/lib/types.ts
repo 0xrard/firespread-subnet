@@ -69,7 +69,7 @@ export interface LiveForecast {
   max_frp: number;
   risk_level: "EXTREME" | "HIGH" | "MODERATE";
   advisory_text: string;
-  miner_agreement_pct: number;
+  miner_agreement_pct: number | null;
   weather: WeatherInfo;
   weather_outlook?: WeatherOutlook;
   fire_grid_t0: number[][];
@@ -82,6 +82,7 @@ export interface MinerScore {
   hotkey: string;
   miner_name: string;
   model_family: string;
+  source?: string;
   brier_score: number;
   log_loss: number;
   proper_loss: number;
@@ -110,6 +111,7 @@ export interface VerifiedRound {
   voided: boolean;
   void_reason: string | null;
   cloud_cover_pct: number;
+  cloud_data_status?: string;
   roi_cell_count: number;
   t0_fire_cells: number;
   t1_fire_cells: number;
@@ -125,7 +127,9 @@ export interface VerifiedRound {
   miner_scores: MinerScore[];
   commit_block: number | null;
   settle_block: number | null;
+  commit_block_estimated?: boolean;
   set_weights_tx: string | null;
+  settlement_mode?: string;
   t0_anchors?: Record<string, [number, number]>;
 }
 
@@ -134,6 +138,7 @@ export interface MinerLeaderboardRow {
   hotkey: string;
   miner_name: string;
   model_family: string;
+  source?: string;
   avg_brier: number;
   avg_skill_vs_static: number;
   ema_score: number;
@@ -155,6 +160,9 @@ export interface SubnetStatus {
   active_clusters_count: number;
   verified_rounds_count: number;
   voided_cloud_rounds: number;
+  remote_hits?: number;
+  remote_misses?: number;
+  pending_receipt_rounds?: number;
 }
 
 export interface FireSpreadSnapshot {

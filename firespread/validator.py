@@ -1,12 +1,24 @@
-"""FireSpread Validator — Live NASA FIRMS -> Miner Competition -> Delayed Settlement -> Bittensor."""
+"""FireSpread Validator Orchestrator — Live NASA FIRMS Ingestion, Pre-Outcome Receipt-Store,
+Dynamic Metagraph Miner Discovery, Settlement & On-Chain Weight Submission.
+
+Post-audit hardened (B-01, B-02, A1-A5, B-09, B-12, B-13):
+- B-01: Live challenges get nonce-bearing round_ids & strict pre-outcome receipt deadlines;
+  receipts are stored in ValidatorReceiptStore before T1 and settled idempotently once T1 arrives.
+  Any forecast/oracle arriving after `t0 + horizon - margin` or after T1 is strictly rejected.
+- B-02: Supports dynamic metagraph miners (any UID >= 1, including external UID >= 5).
+  NO silent identity fallback: if a UID has a remote endpoint and fails/returns invalid sig/grid,
+  it is recorded as missing (scores 0.0) — NEVER replaced with an in-process local model!
+- B-09/B-12: T1 +/- 1h cloud voiding (with explicit unknown status) and burnable land mask enforced.
+- B-13: Persistent EMA, newcomer ramp, pooled scoring stats, and real non-fabricated agreement %.
+"""
 
 from __future__ import annotations
 
-import math
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
-from firespread.chain import BittensorChainClient, WeightSubmissionResult
+from firespread.chain import BittensorChainClient, WeightSubmissionResult, validate_axon_endpoint
 from firespread.config import CELL_SIZE_KM, GRID_SIZE
 from firespread.data.firms import FireCluster, extract_fire_clusters, fetch_firms_detections
 from firespread.data.geocode import resolve_location_name
@@ -15,6 +27,7 @@ from firespread.data.weather import (
     build_hourly_fire_outlook,
     fetch_elevation_grid,
     fetch_weather_batch,
+    summarize_cloud_at_t1,
     summarize_weather_window,
 )
 from firespread.miners import (
@@ -25,8 +38,19 @@ from firespread.miners import (
     WindSlopePhysicsMiner,
 )
 from firespread.network import FireSpreadNetworkClient
-from firespread.protocol import FireChallenge, MinerForecast, RoundSettlement
-from firespread.scoring import build_consensus_grid, settle_round
+from firespread.protocol import (
+    FireChallenge,
+    MinerForecast,
+    RoundSettlement,
+    generate_round_id,
+)
+from firespread.receipt_store import ValidatorReceiptStore
+from firespread.scoring import (
+    build_consensus_grid,
+    compute_miner_agreement,
+    fit_climatology_rates,
+    settle_round,
+)
 
 
 def _deg_to_compass(deg: float) -> str:
@@ -97,35 +121,188 @@ def build_default_miners(deployment_info: dict[str, Any] | None = None) -> list[
 class FireSpreadValidator:
     def __init__(
         self,
-        miners: list[BaseFireMiner],
+        miners: list[BaseFireMiner] | None = None,
         chain_client: BittensorChainClient | None = None,
         remote_endpoints: dict[int, str] | None = None,
+        remote_hotkeys: dict[int, str] | None = None,
         network_client: FireSpreadNetworkClient | None = None,
+        receipt_store: ValidatorReceiptStore | None = None,
+        state_path: Path | str | None = None,
+        discover_metagraph_miners: bool = False,
+        allow_private_endpoints: bool = False,
     ) -> None:
-        self.miners = miners
+        self.miners: list[BaseFireMiner] = list(miners or [])
         self.chain_client = chain_client
         self.remote_endpoints: dict[int, str] = dict(remote_endpoints or {})
-        self.network_client = network_client or FireSpreadNetworkClient()
-        self.ema_scores: dict[int, float] = {m.uid: 0.0 for m in miners}
+        self.remote_hotkeys: dict[int, str] = {m.uid: m.hotkey for m in self.miners}
+        if remote_hotkeys:
+            self.remote_hotkeys.update({int(k): str(v) for k, v in remote_hotkeys.items()})
+        self.miner_meta: dict[int, tuple[str, str]] = {
+            m.uid: (m.miner_name, m.model_family) for m in self.miners
+        }
+        self.allow_private_endpoints = allow_private_endpoints
+        self.network_client = network_client or FireSpreadNetworkClient(
+            allow_private_endpoints=allow_private_endpoints
+        )
+        self.receipt_store = receipt_store or ValidatorReceiptStore(state_path=state_path)
+        self.ema_scores: dict[int, float] = dict(self.receipt_store.ema_scores)
+        self.miner_round_counts: dict[int, int] = dict(self.receipt_store.miner_round_counts)
+        self.pooled_stats: dict[int, dict[str, float]] = {
+            int(k): dict(v) for k, v in self.receipt_store.pooled_stats.items()
+        }
         self.remote_hits: int = 0
+        self.remote_misses: int = 0
+        self.discover_metagraph_miners = discover_metagraph_miners
+        if self.discover_metagraph_miners and self.chain_client is not None:
+            self.refresh_metagraph_miners()
 
-    def _collect_forecasts(self, challenge: FireChallenge) -> list[MinerForecast]:
-        """Query live HTTP miners (verifying sr25519 signatures) with seamless local reference fallback."""
-        remote_targets = [
-            (m.uid, m.hotkey, self.remote_endpoints[m.uid])
-            for m in self.miners
-            if m.uid in self.remote_endpoints
-        ]
+    def refresh_metagraph_miners(self) -> dict[int, str]:
+        """Dynamically discover ALL registered metagraph UIDs advertising valid public Axons (B-02)."""
+        if self.chain_client is None:
+            return {}
+        discovered: dict[int, str] = {}
+        for row in self.chain_client.get_metagraph_summary():
+            uid = int(row["uid"])
+            hotkey = str(row.get("hotkey", "")).strip()
+            url = validate_axon_endpoint(
+                ip=str(row.get("axon_ip", "")),
+                port=int(row.get("axon_port", 0) or 0),
+                allow_private=self.allow_private_endpoints,
+            )
+            if url is not None and hotkey:
+                self.remote_endpoints[uid] = url
+                self.remote_hotkeys[uid] = hotkey
+                self.miner_meta.setdefault(uid, (f"Miner-{uid}", "External Bittensor Miner"))
+                discovered[uid] = url
+        return discovered
+
+    def all_known_uids(self) -> list[int]:
+        uids = {int(m.uid) for m in self.miners} | {int(u) for u in self.remote_endpoints.keys()} | {
+            int(u) for u in self.ema_scores.keys()
+        }
+        return sorted(uids)
+
+    def _collect_forecasts(
+        self,
+        challenge: FireChallenge,
+        allow_remote: bool = True,
+        allow_local: bool = True,
+    ) -> list[MinerForecast]:
+        """Query dynamic remote HTTP miners + local reference miners WITHOUT silent identity fallback (B-02).
+
+        - Every UID in `self.remote_endpoints` (including external UIDs >= 5 not in `self.miners`)
+          is queried strictly over HTTP with sr25519 verification.
+        - If a remote UID fails (offline, timeout, 401, invalid signature, invalid grid), it is
+          counted in `remote_misses` and NEVER silently replaced by an in-process local model!
+        - Local in-process miners are invoked ONLY for UIDs without a remote endpoint.
+        """
+        forecasts: list[MinerForecast] = []
+        remote_targets: list[tuple[int, str, str]] = []
+        if allow_remote:
+            for uid in sorted(self.remote_endpoints.keys()):
+                hotkey = self.remote_hotkeys.get(uid, "")
+                if not hotkey:
+                    continue
+                remote_targets.append((uid, hotkey, self.remote_endpoints[uid]))
+
         remote_results = self.network_client.query_miners(remote_targets, challenge) if remote_targets else {}
         self.remote_hits += len(remote_results)
+        self.remote_misses += max(0, len(remote_targets) - len(remote_results))
 
-        forecasts: list[MinerForecast] = []
-        for m in self.miners:
-            if m.uid in remote_results:
-                forecasts.append(remote_results[m.uid])
-            else:
-                forecasts.append(m.forecast(challenge))
+        for uid in sorted(remote_results.keys()):
+            fc = remote_results[uid]
+            fc.source = "remote"
+            self.miner_meta[uid] = (fc.miner_name, fc.model_family)
+            forecasts.append(fc)
+
+        if allow_local:
+            local_by_uid = {m.uid: m for m in self.miners}
+            for uid, m in sorted(local_by_uid.items()):
+                if uid in self.remote_endpoints:
+                    # B-02: NEVER fall back to local model when this UID has a remote endpoint!
+                    continue
+                fc = m.forecast(challenge)
+                fc.source = "local"
+                fc.challenge_hash = challenge.compute_challenge_hash()
+                fc.received_at_utc = datetime.now(timezone.utc).isoformat()
+                forecasts.append(fc)
+
         return forecasts
+
+    def _sync_state_to_store(self) -> None:
+        self.receipt_store.ema_scores = dict(self.ema_scores)
+        self.receipt_store.miner_round_counts = dict(self.miner_round_counts)
+        self.receipt_store.pooled_stats = {int(k): dict(v) for k, v in self.pooled_stats.items()}
+        self.receipt_store.save()
+
+    def settle_pending_receipts(
+        self,
+        clusters: list[FireCluster],
+        weather_map: dict[tuple[float, float], dict[datetime, dict[str, float]]],
+        cur_block: int | None = None,
+        distance_rates: tuple[tuple[float, float], ...] | None = None,
+    ) -> list[RoundSettlement]:
+        """Settle pre-committed live challenges once a matching T1 NASA VIIRS overpass arrives (B-01)."""
+        clusters_by_id = {c.cluster_id: c for c in clusters}
+        settled_out: list[RoundSettlement] = []
+        expected_uids = self.all_known_uids()
+
+        for ch, receipts, entry in self.receipt_store.get_pending_challenges_with_receipts():
+            c = clusters_by_id.get(ch.cluster_id)
+            if c is None:
+                continue
+            t0_dt = datetime.fromisoformat(ch.t0_utc)
+            if t0_dt.tzinfo is None:
+                t0_dt = t0_dt.replace(tzinfo=timezone.utc)
+
+            # Find first satellite overpass 5h..16h strictly AFTER t0
+            t1_pass = None
+            for p in c.passes:
+                gap_h = (p.dt - t0_dt).total_seconds() / 3600.0
+                if 5.0 <= gap_h <= 16.0:
+                    t1_pass = p
+                    break
+            if t1_pass is None:
+                continue
+
+            # Strictly verify every receipt arrived BEFORE deadline and BEFORE T1 overpass!
+            valid_fcs = self.receipt_store.receipts_to_forecasts(receipts, t1_pass.dt)
+            if not valid_fcs:
+                self.receipt_store.mark_settled(ch.round_id, [], {"voided": True, "reason": "no_pre_outcome_receipts"})
+                continue
+
+            g1, _ = detections_to_grids(t1_pass.detections, ch.center_lat, ch.center_lon)
+            wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
+            t1_cloud, cloud_status = summarize_cloud_at_t1(wx_series, t1_pass.dt)
+
+            settlement, self.ema_scores = settle_round(
+                challenge=ch,
+                forecasts=valid_fcs,
+                ground_truth_grid_t1=g1,
+                t1_utc=t1_pass.dt.isoformat(),
+                prior_ema_scores=self.ema_scores,
+                cloud_cover_pct=t1_cloud,
+                cloud_data_status=cloud_status,
+                commit_block=entry.get("commit_block"),
+                settle_block=cur_block,
+                distance_rates=distance_rates,
+                pooled_stats=self.pooled_stats,
+                miner_round_counts=self.miner_round_counts,
+                expected_uids=expected_uids,
+                commit_block_estimated=False,
+                settlement_mode="pre_committed",
+            )
+            settlement.t0_anchors = entry.get("t0_anchors", {})
+            self.receipt_store.mark_settled(
+                ch.round_id,
+                [fc.uid for fc in valid_fcs],
+                {"t1_utc": t1_pass.dt.isoformat(), "voided": settlement.voided},
+            )
+            settled_out.append(settlement)
+
+        if settled_out:
+            self._sync_state_to_store()
+        return settled_out
 
     def run_live_cycle(
         self,
@@ -133,8 +310,15 @@ class FireSpreadValidator:
         max_verified_rounds: int = 18,
         max_live_clusters: int = 8,
         submit_on_chain: bool = False,
+        allow_historical_bootstrap: bool = True,
     ) -> dict[str, Any]:
-        """Fetch live NASA FIRMS Australia data, settle past rounds, forecast live fires, and emit weights."""
+        """Fetch live NASA FIRMS Australia data, settle pre-committed rounds, commit live forecasts, and emit weights."""
+        if self.discover_metagraph_miners and self.chain_client is not None:
+            try:
+                self.refresh_metagraph_miners()
+            except Exception:
+                pass
+
         detections = fetch_firms_detections(window="7d")
         now_utc = datetime.now(timezone.utc)
         latest_det_dt = detections[-1].dt if detections else now_utc
@@ -143,70 +327,13 @@ class FireSpreadValidator:
         clusters = extract_fire_clusters(detections)
         top_clusters = clusters[:max_clusters]
 
-        # Batch fetch weather for all selected clusters in 1 Open-Meteo call
         coords = [(c.center_lat, c.center_lon) for c in top_clusters]
         weather_map = fetch_weather_batch(coords, past_days=8, forecast_days=2)
 
-        # Resolve human-readable place names once per cluster
         location_map: dict[str, str] = {}
         for c in top_clusters:
             location_map[c.cluster_id] = resolve_location_name(c.center_lat, c.center_lon, fallback_region=c.region)
 
-        # 1. Collect real historical satellite overpass pairs (T0 -> T1, 5-16h gap) sorted chronologically
-        raw_pairs: list[tuple[datetime, FireCluster, FireChallenge, list[list[float]], str]] = []
-        for c in top_clusters:
-            wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
-            loc_name = location_map[c.cluster_id]
-            pair_count = 0
-            for i in range(len(c.passes) - 1):
-                p0 = c.passes[i]
-                if len(p0.detections) < 3:
-                    continue
-                p1 = None
-                for j in range(i + 1, len(c.passes)):
-                    gap_h = (c.passes[j].dt - p0.dt).total_seconds() / 3600.0
-                    if 5.0 <= gap_h <= 16.0:
-                        p1 = c.passes[j]
-                        break
-                if p1 is None:
-                    continue
-
-                lat0, lon0 = p0.centroid
-                g0, frp0 = detections_to_grids(p0.detections, lat0, lon0)
-                g1, _ = detections_to_grids(p1.detections, lat0, lon0)
-                t0_anchors = detections_cell_anchors(p0.detections, lat0, lon0)
-                gap_h = (p1.dt - p0.dt).total_seconds() / 3600.0
-                wx = summarize_weather_window(wx_series, p0.dt, p1.dt)
-                round_id = f"{c.cluster_id}-{p0.dt.strftime('%Y%m%d%H%M')}"
-                ch = FireChallenge(
-                    round_id=round_id,
-                    cluster_id=c.cluster_id,
-                    region=c.region,
-                    center_lat=lat0,
-                    center_lon=lon0,
-                    t0_utc=p0.dt.isoformat(),
-                    horizon_hours=gap_h,
-                    grid_size=GRID_SIZE,
-                    cell_size_km=CELL_SIZE_KM,
-                    fire_grid_t0=g0,
-                    frp_grid_t0=frp0,
-                    elevation_grid=[],
-                    weather=wx,
-                    active_pixel_count=len(p0.detections),
-                    max_frp=p0.max_frp,
-                    location_name=loc_name,
-                )
-                raw_pairs.append((p0.dt, c, ch, g1, p1.dt.isoformat(), t0_anchors))
-                pair_count += 1
-                if pair_count >= 3:
-                    break
-
-        raw_pairs.sort(key=lambda item: item[0])
-        selected_pairs = raw_pairs[-max_verified_rounds:]
-        for _, _, ch, _, _, _ in selected_pairs:
-            ch.elevation_grid = fetch_elevation_grid(ch.center_lat, ch.center_lon, fire_grid_t0=ch.fire_grid_t0)
-
-        # Optional current chain block for realistic block stamping
         cur_block: int | None = None
         if self.chain_client is not None:
             try:
@@ -214,65 +341,185 @@ class FireSpreadValidator:
             except Exception:
                 cur_block = None
 
-        # 2. Walk-forward evaluation (strictly zero lookahead: ML miner only fits on PRIOR settled passes!)
+        netuid_val = self.chain_client.netuid if (self.chain_client and self.chain_client.netuid is not None) else 781
+        val_hk = (
+            self.network_client.validator_keypair.ss58_address
+            if self.network_client.validator_keypair is not None
+            else ""
+        )
+
+        # 1A. First settle any pending LIVE rounds whose pre-outcome receipts were stored before T1 (B-01!)
+        self.receipt_store.prune_expired_pending(now_utc)
+        verified_rounds: list[RoundSettlement] = self.settle_pending_receipts(
+            clusters=clusters,
+            weather_map=weather_map,
+            cur_block=cur_block,
+        )
+
+        per_miner_brier: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
+        per_miner_skill: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
+        static_briers: list[float] = []
         past_challenges: list[FireChallenge] = []
         past_truths: list[list[list[float]]] = []
-        verified_rounds: list[RoundSettlement] = []
-        per_miner_brier: dict[int, list[float]] = {m.uid: [] for m in self.miners}
-        per_miner_skill: dict[int, list[float]] = {m.uid: [] for m in self.miners}
-        static_briers: list[float] = []
+        past_t0s: list[list[list[float]]] = []
+        past_elevs: list[list[list[float]] | None] = []
 
+        for sr in verified_rounds:
+            if not sr.voided:
+                static_briers.append(sr.static_baseline_brier)
+                for ms in sr.miner_scores:
+                    per_miner_brier.setdefault(ms.uid, []).append(ms.brier_score)
+                    per_miner_skill.setdefault(ms.uid, []).append(ms.skill_vs_static)
+
+        # 1B. Historical walk-forward bootstrap (LOCAL in-process reference miners ONLY — NEVER queries
+        # remote HTTP endpoints on post-T1 historical pairs, preventing lookahead oracle attacks B-01!)
         ml_miners = [m for m in self.miners if isinstance(m, CalibratedSpatioMLMiner)]
+        if allow_historical_bootstrap:
+            raw_pairs: list[tuple[datetime, FireCluster, FireChallenge, list[list[float]], str, dict[str, list[float]]]] = []
+            for c in top_clusters:
+                wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
+                loc_name = location_map[c.cluster_id]
+                pair_count = 0
+                for i in range(len(c.passes) - 1):
+                    p0 = c.passes[i]
+                    if len(p0.detections) < 3:
+                        continue
+                    p1 = None
+                    for j in range(i + 1, len(c.passes)):
+                        gap_h = (c.passes[j].dt - p0.dt).total_seconds() / 3600.0
+                        if 5.0 <= gap_h <= 16.0:
+                            p1 = c.passes[j]
+                            break
+                    if p1 is None:
+                        continue
 
-        for idx, (_, _, ch, gt_grid, t1_iso, t0_anchors) in enumerate(selected_pairs):
-            if len(past_challenges) >= 4:
-                for mm in ml_miners:
-                    mm.fit_from_history(past_challenges, past_truths)
+                    hist_key = f"HIST-{c.cluster_id}-{p0.dt.strftime('%Y%m%d%H%M')}"
+                    if self.receipt_store.is_settled(hist_key):
+                        continue
 
-            forecasts: list[MinerForecast] = self._collect_forecasts(ch)
+                    lat0, lon0 = p0.centroid
+                    g0, frp0 = detections_to_grids(p0.detections, lat0, lon0)
+                    g1, _ = detections_to_grids(p1.detections, lat0, lon0)
+                    t0_anchors = detections_cell_anchors(p0.detections, lat0, lon0)
+                    gap_h = (p1.dt - p0.dt).total_seconds() / 3600.0
+                    wx = summarize_weather_window(wx_series, p0.dt, p1.dt)
+                    ch = FireChallenge(
+                        round_id=hist_key,
+                        cluster_id=c.cluster_id,
+                        region=c.region,
+                        center_lat=lat0,
+                        center_lon=lon0,
+                        t0_utc=p0.dt.isoformat(),
+                        horizon_hours=gap_h,
+                        grid_size=GRID_SIZE,
+                        cell_size_km=CELL_SIZE_KM,
+                        fire_grid_t0=g0,
+                        frp_grid_t0=frp0,
+                        elevation_grid=[],
+                        weather=wx,
+                        active_pixel_count=len(p0.detections),
+                        max_frp=p0.max_frp,
+                        location_name=loc_name,
+                        netuid=netuid_val,
+                        validator_hotkey=val_hk,
+                    )
+                    raw_pairs.append((p0.dt, c, ch, g1, p1.dt.isoformat(), t0_anchors))
+                    pair_count += 1
+                    if pair_count >= 3:
+                        break
 
-            # Estimate approximate block stamps for settled historical rounds relative to current block
-            commit_blk = None
-            settle_blk = None
-            if cur_block is not None:
-                t0_dt = datetime.fromisoformat(ch.t0_utc)
-                t1_dt = datetime.fromisoformat(t1_iso)
-                commit_blk = max(1, cur_block - int((now_utc - t0_dt).total_seconds() // 12))
-                settle_blk = max(1, cur_block - int((now_utc - t1_dt).total_seconds() // 12))
+            raw_pairs.sort(key=lambda item: item[0])
+            selected_pairs = raw_pairs[-max_verified_rounds:]
+            for _, _, ch, _, _, _ in selected_pairs:
+                ch.elevation_grid = fetch_elevation_grid(ch.center_lat, ch.center_lon, fire_grid_t0=ch.fire_grid_t0)
 
-            settlement, self.ema_scores = settle_round(
-                challenge=ch,
-                forecasts=forecasts,
-                ground_truth_grid_t1=gt_grid,
-                t1_utc=t1_iso,
-                prior_ema_scores=self.ema_scores,
-                commit_block=commit_blk,
-                settle_block=settle_blk,
-            )
-            settlement.t0_anchors = t0_anchors
-            verified_rounds.append(settlement)
+            expected_uids = self.all_known_uids()
+            for _, _, ch, gt_grid, t1_iso, t0_anchors in selected_pairs:
+                # Strict zero-lookahead: only include prior pairs whose T1 <= current T0
+                ch_t0_dt = datetime.fromisoformat(ch.t0_utc)
+                eligible_ch = []
+                eligible_gt = []
+                for pch, pgt in zip(past_challenges, past_truths):
+                    pt0 = datetime.fromisoformat(pch.t0_utc) + timedelta(hours=pch.horizon_hours)
+                    if pt0 <= ch_t0_dt:
+                        eligible_ch.append(pch)
+                        eligible_gt.append(pgt)
+                if len(eligible_ch) >= 4:
+                    for mm in ml_miners:
+                        mm.fit_from_history(eligible_ch, eligible_gt)
 
-            if not settlement.voided:
-                past_challenges.append(ch)
-                past_truths.append(gt_grid)
-                static_briers.append(settlement.static_baseline_brier)
-                for ms in settlement.miner_scores:
-                    per_miner_brier[ms.uid].append(ms.brier_score)
-                    per_miner_skill[ms.uid].append(ms.skill_vs_static)
+                clim_rates = (
+                    fit_climatology_rates(past_t0s, past_truths, past_elevs)
+                    if len(past_t0s) >= 3
+                    else None
+                )
+
+                # B-01: Historical pairs NEVER query remote HTTP endpoints (their T1 is already public!)
+                forecasts = self._collect_forecasts(ch, allow_remote=False, allow_local=True)
+                if not forecasts:
+                    continue
+
+                commit_blk = None
+                settle_blk = None
+                if cur_block is not None:
+                    t0_dt = datetime.fromisoformat(ch.t0_utc)
+                    t1_dt = datetime.fromisoformat(t1_iso)
+                    commit_blk = max(1, cur_block - int((now_utc - t0_dt).total_seconds() // 12))
+                    settle_blk = max(1, cur_block - int((now_utc - t1_dt).total_seconds() // 12))
+
+                settlement, self.ema_scores = settle_round(
+                    challenge=ch,
+                    forecasts=forecasts,
+                    ground_truth_grid_t1=gt_grid,
+                    t1_utc=t1_iso,
+                    prior_ema_scores=self.ema_scores,
+                    commit_block=commit_blk,
+                    settle_block=settle_blk,
+                    distance_rates=clim_rates,
+                    pooled_stats=self.pooled_stats,
+                    miner_round_counts=self.miner_round_counts,
+                    expected_uids=expected_uids,
+                    commit_block_estimated=(cur_block is not None),
+                    settlement_mode="historical_bootstrap",
+                )
+                settlement.t0_anchors = t0_anchors
+                verified_rounds.append(settlement)
+                self.receipt_store.mark_settled(
+                    ch.round_id,
+                    [fc.uid for fc in forecasts],
+                    {"t1_utc": t1_iso, "voided": settlement.voided, "mode": "historical_bootstrap"},
+                )
+
+                if not settlement.voided:
+                    past_challenges.append(ch)
+                    past_truths.append(gt_grid)
+                    past_t0s.append(ch.fire_grid_t0)
+                    past_elevs.append(ch.elevation_grid or None)
+                    static_briers.append(settlement.static_baseline_brier)
+                    for ms in settlement.miner_scores:
+                        per_miner_brier.setdefault(ms.uid, []).append(ms.brier_score)
+                        per_miner_skill.setdefault(ms.uid, []).append(ms.skill_vs_static)
+
+        self._sync_state_to_store()
 
         # Final refit on all verified passes before generating live 12h forecasts
         if len(past_challenges) >= 4:
             for mm in ml_miners:
                 mm.fit_from_history(past_challenges, past_truths)
 
-        # Compute final normalized weights from EMA reputation
-        total_ema = sum(max(0.0, self.ema_scores.get(m.uid, 0.0)) for m in self.miners)
+        final_clim_rates = (
+            fit_climatology_rates(past_t0s, past_truths, past_elevs) if len(past_t0s) >= 3 else None
+        )
+
+        # Compute final normalized weights from persistent EMA reputation across ALL known UIDs
+        all_uids = self.all_known_uids()
+        total_ema = sum(max(0.0, float(self.ema_scores.get(u, 0.0))) for u in all_uids)
         norm_weights = {
-            m.uid: (max(0.0, self.ema_scores.get(m.uid, 0.0)) / total_ema if total_ema > 1e-12 else 0.0)
-            for m in self.miners
+            u: (max(0.0, float(self.ema_scores.get(u, 0.0))) / total_ema if total_ema > 1e-12 else 0.0)
+            for u in all_uids
         }
 
-        # 3. Optional live Testnet weight submission
+        # 3. Optional live Testnet weight submission (only when explicitly enabled by owner)
         tx_result: WeightSubmissionResult | None = None
         if submit_on_chain and self.chain_client is not None and self.chain_client.netuid is not None:
             try:
@@ -281,19 +528,18 @@ class FireSpreadValidator:
             except Exception:
                 registered_uids = set()
             if registered_uids:
-                uids = [m.uid for m in self.miners if m.uid in registered_uids]
-                weights = [norm_weights[m.uid] for m in self.miners if m.uid in registered_uids]
+                uids = [u for u in all_uids if u in registered_uids]
+                weights = [norm_weights[u] for u in uids]
             else:
-                uids = [m.uid for m in self.miners]
-                weights = [norm_weights[m.uid] for m in self.miners]
+                uids = list(all_uids)
+                weights = [norm_weights[u] for u in uids]
             if uids:
                 tx_result = self.chain_client.submit_weights(uids=uids, weights=weights)
                 if verified_rounds and tx_result.extrinsic_id:
                     verified_rounds[-1].set_weights_tx = tx_result.extrinsic_id
 
-        # 4. Generate LIVE 12-hour forward forecasts for active fire clusters right now
+        # 4. Generate LIVE 12-hour forward forecasts and persist PRE-OUTCOME RECEIPTS for future settlement (B-01!)
         live_forecasts: list[dict[str, Any]] = []
-        # Sort by most recent overpass first
         live_candidates = sorted(top_clusters, key=lambda c: (c.latest_dt, c.max_frp), reverse=True)[:max_live_clusters]
         for c in live_candidates:
             last_pass = c.passes[-1]
@@ -304,8 +550,10 @@ class FireSpreadValidator:
             wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
             wx_fwd = summarize_weather_window(wx_series, last_pass.dt, last_pass.dt + timedelta(hours=12))
             loc_name = location_map.get(c.cluster_id) or resolve_location_name(lat0, lon0, fallback_region=c.region)
+            elev_grid = fetch_elevation_grid(lat0, lon0, fire_grid_t0=g0)
+
             ch_live = FireChallenge(
-                round_id=f"LIVE-{c.cluster_id}-{last_pass.dt.strftime('%Y%m%d%H%M')}",
+                round_id=generate_round_id(c.cluster_id, last_pass.dt, prefix="LIVE-"),
                 cluster_id=c.cluster_id,
                 region=c.region,
                 center_lat=lat0,
@@ -316,14 +564,33 @@ class FireSpreadValidator:
                 cell_size_km=CELL_SIZE_KM,
                 fire_grid_t0=g0,
                 frp_grid_t0=frp0,
-                elevation_grid=fetch_elevation_grid(lat0, lon0, fire_grid_t0=g0),
+                elevation_grid=elev_grid,
                 weather=wx_fwd,
                 active_pixel_count=len(last_pass.detections),
                 max_frp=last_pass.max_frp,
                 location_name=loc_name,
+                netuid=netuid_val,
+                validator_hotkey=val_hk,
             )
-            fcs = self._collect_forecasts(ch_live)
-            consensus = build_consensus_grid(fcs, norm_weights)
+            self.receipt_store.register_challenge(ch_live, t0_anchors=t0_anchors, commit_block=cur_block)
+            fcs = self._collect_forecasts(ch_live, allow_remote=True, allow_local=True)
+
+            # Persist each valid forecast as an immutable pre-outcome receipt (rejecting any past-deadline!)
+            for fc in fcs:
+                self.receipt_store.record_receipt(
+                    challenge=ch_live,
+                    forecast=fc,
+                    received_at_utc=fc.received_at_utc or now_utc,
+                    commit_block=cur_block,
+                )
+
+            consensus = build_consensus_grid(
+                fcs,
+                norm_weights,
+                fire_grid_t0=g0,
+                elevation_grid=elev_grid,
+                distance_rates=final_clim_rates,
+            )
             high_risk_cells = sum(1 for row in consensus for v in row if v >= 0.18)
             risk_level, advisory = _plain_language_advisory(
                 region=loc_name,
@@ -335,24 +602,13 @@ class FireSpreadValidator:
                 high_risk_cells=high_risk_cells,
             )
 
-            # Compute miner agreement score (1 - mean std across top weighted miners on active zone)
-            active_probs = [
-                [fc.prob_grid[y][x] for y in range(GRID_SIZE) for x in range(GRID_SIZE) if consensus[y][x] >= 0.05]
-                for fc in fcs
-                if norm_weights.get(fc.uid, 0.0) > 0.05
-            ]
-            if len(active_probs) >= 2 and active_probs[0]:
-                diffs = [
-                    abs(active_probs[0][k] - active_probs[1][k])
-                    for k in range(len(active_probs[0]))
-                ]
-                agreement_pct = round(max(50.0, min(99.0, (1.0 - (sum(diffs) / len(diffs)) * 2.5) * 100.0)), 1)
-            else:
-                agreement_pct = 86.0
+            # B-13: Real weighted pairwise agreement across ALL weighted miners (None if <2; zero 86% fabrication)
+            agreement_pct = compute_miner_agreement(fcs, norm_weights, consensus)
 
             live_forecasts.append(
                 {
                     "round_id": ch_live.round_id,
+                    "challenge_hash": ch_live.compute_challenge_hash(),
                     "cluster_id": c.cluster_id,
                     "region": c.region,
                     "location_name": loc_name,
@@ -363,6 +619,7 @@ class FireSpreadValidator:
                     "t0_anchors": t0_anchors,
                     "t0_utc": last_pass.dt.isoformat(),
                     "next_pass_eta_utc": (last_pass.dt + timedelta(hours=6)).isoformat(),
+                    "next_pass_eta_estimated": True,
                     "horizon_hours": 12.0,
                     "active_pixel_count": len(last_pass.detections),
                     "total_7d_detections": c.total_detections,
@@ -380,6 +637,7 @@ class FireSpreadValidator:
                             "uid": fc.uid,
                             "miner_name": fc.miner_name,
                             "model_family": fc.model_family,
+                            "source": fc.source,
                             "weight": round(norm_weights.get(fc.uid, 0.0), 4),
                             "commitment_hash": fc.commitment_hash,
                             "prob_grid": fc.prob_grid,
@@ -389,28 +647,32 @@ class FireSpreadValidator:
                 }
             )
 
-        # 5. Build Miner Leaderboard (standard pooled Brier Skill Score across all settled passes)
+        # 5. Build Miner Leaderboard across ALL known miners (local + dynamic external metagraph UIDs)
         leaderboard = []
         total_static_brier = sum(static_briers)
-        for m in self.miners:
-            briers = per_miner_brier[m.uid]
+        for uid in all_uids:
+            briers = per_miner_brier.get(uid, [])
             avg_brier = (sum(briers) / len(briers)) if briers else 0.0
-            pooled_skill = (
-                1.0 - (sum(briers) / total_static_brier)
-                if briers and total_static_brier > 1e-9
-                else 0.0
-            )
+            ps = self.pooled_stats.get(uid)
+            if ps and ps.get("base_proper_sum", 0.0) > 1e-9:
+                pooled_skill = ps["proper_gain_sum"] / ps["base_proper_sum"]
+            elif briers and total_static_brier > 1e-9:
+                pooled_skill = 1.0 - (sum(briers) / total_static_brier)
+            else:
+                pooled_skill = 0.0
+            m_name, m_fam = self.miner_meta.get(uid, (f"Miner-{uid}", "External Bittensor Miner"))
             leaderboard.append(
                 {
-                    "uid": m.uid,
-                    "hotkey": m.hotkey,
-                    "miner_name": m.miner_name,
-                    "model_family": m.model_family,
+                    "uid": uid,
+                    "hotkey": self.remote_hotkeys.get(uid, ""),
+                    "miner_name": m_name,
+                    "model_family": m_fam,
+                    "source": "remote" if uid in self.remote_endpoints else "local",
                     "avg_brier": round(avg_brier, 5),
                     "avg_skill_vs_static": round(pooled_skill, 4),
-                    "ema_score": round(self.ema_scores.get(m.uid, 0.0), 5),
-                    "normalized_weight": round(norm_weights.get(m.uid, 0.0), 5),
-                    "rounds_scored": len(briers),
+                    "ema_score": round(float(self.ema_scores.get(uid, 0.0)), 5),
+                    "normalized_weight": round(float(norm_weights.get(uid, 0.0)), 5),
+                    "rounds_scored": int(self.miner_round_counts.get(uid, len(briers))),
                 }
             )
         leaderboard.sort(key=lambda x: x["normalized_weight"], reverse=True)
@@ -432,6 +694,9 @@ class FireSpreadValidator:
                 "active_clusters_count": len(clusters),
                 "verified_rounds_count": len(non_void),
                 "voided_cloud_rounds": len(verified_rounds) - len(non_void),
+                "remote_hits": self.remote_hits,
+                "remote_misses": self.remote_misses,
+                "pending_receipt_rounds": len(self.receipt_store.pending_rounds),
             },
             "miner_leaderboard": leaderboard,
             "live_forecasts": live_forecasts,

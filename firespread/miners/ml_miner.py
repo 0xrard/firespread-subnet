@@ -31,22 +31,22 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         # Empirically calibrated prior weights on the 12 core physical features (cold-start & shrinkage anchor)
         self._prior_coef = np.array(
             [
-                0.75,   # is_burning_t0
-                -0.48,  # min_dist_km
-                1.35,   # inv_dist
-                0.22,   # nbr_1_5km
-                0.04,   # nbr_3km
-                0.95,   # downwind_score
-                0.15,   # crosswind_score
-                0.55,   # upslope_score
-                0.20,   # wind_speed_kmh
-                0.35,   # dryness_index
-                0.28,   # log_local_frp
+                0.55,   # is_burning_t0
+                -0.52,  # min_dist_km
+                1.05,   # inv_dist
+                0.10,   # nbr_1_5km
+                0.02,   # nbr_3km
+                0.85,   # downwind_score
+                0.12,   # crosswind_score
+                0.45,   # upslope_score
+                0.15,   # wind_speed_kmh
+                0.25,   # dryness_index
+                0.20,   # log_local_frp
                 -0.12,  # horizon_hours
             ],
             dtype=np.float64,
         )
-        self._prior_intercept = -2.95
+        self._prior_intercept = -3.05
         self._fitted_rounds = 0
 
     def fit_from_history(self, challenges: list[FireChallenge], ground_truths: list[list[list[float]]]) -> bool:

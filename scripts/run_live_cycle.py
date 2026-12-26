@@ -30,6 +30,8 @@ if _env_file.exists():
                 os.environ.setdefault(_k.strip(), _v.strip())
 
 from firespread.chain import BittensorChainClient
+from firespread.config import load_runtime_config
+from firespread.network import FireSpreadNetworkClient
 from firespread.storage import FireSpreadStorage
 from firespread.validator import FireSpreadValidator, build_default_miners
 
@@ -47,21 +49,40 @@ def main() -> None:
     parser.add_argument(
         "--discover-axons",
         action="store_true",
-        help="Auto-discover live miner HTTP Axons advertised on Bittensor Testnet metagraph",
+        help="Auto-discover live miner HTTP Axons advertised on Bittensor metagraph (dynamic UIDs >= 1)",
+    )
+    parser.add_argument(
+        "--state-file",
+        default=str(ROOT / "data" / "validator_state.json"),
+        help="Path to persistent receipt-store & EMA state JSON",
+    )
+    parser.add_argument(
+        "--allow-private-endpoints",
+        action="store_true",
+        help="Permit localhost/private miner URLs (local testing only)",
     )
     args = parser.parse_args()
 
     deploy_file = ROOT / "testnet_deployment.json"
-    deploy_info = json.loads(deploy_file.read_text()) if deploy_file.exists() else {}
-    netuid = deploy_info.get("netuid")
+    cfg = load_runtime_config(deploy_file=deploy_file)
+    deploy_info = cfg["deploy_info"]
+    netuid = cfg["netuid"]
 
-    chain_client = BittensorChainClient(network="test", netuid=netuid)
+    chain_client = BittensorChainClient(
+        network=cfg["network"],
+        netuid=netuid,
+        wallet_name=cfg["wallet_name"],
+        hotkey_name=cfg["validator_hotkey"],
+    )
+
+    # Attempt to load validator signing keypair when available (needed to sign requests to auth-enforced miners)
+    validator_kp = None
+    try:
+        validator_kp = chain_client.wallet().hotkey
+    except Exception:
+        validator_kp = None
+
     remote_endpoints: dict[int, str] = {}
-    if args.discover_axons and netuid is not None:
-        try:
-            remote_endpoints.update(chain_client.discover_axon_endpoints(netuid=netuid))
-        except Exception as exc:
-            print(f"[FireSpread] Axon discovery warning: {exc}", flush=True)
     if args.miner_endpoints:
         for pair in args.miner_endpoints.split(","):
             if "=" in pair:
@@ -69,15 +90,23 @@ def main() -> None:
                 remote_endpoints[int(k.strip())] = v.strip()
 
     miners = build_default_miners(deploy_info)
+    net_client = FireSpreadNetworkClient(
+        validator_keypair=validator_kp,
+        allow_private_endpoints=args.allow_private_endpoints,
+    )
     validator = FireSpreadValidator(
         miners=miners,
         chain_client=chain_client,
         remote_endpoints=remote_endpoints,
+        network_client=net_client,
+        state_path=Path(args.state_file),
+        discover_metagraph_miners=args.discover_axons,
+        allow_private_endpoints=args.allow_private_endpoints,
     )
 
     print(
-        f"[FireSpread] Running live Australia cycle (netuid={netuid}, submit={args.submit}, "
-        f"remote_miners={len(remote_endpoints)})...",
+        f"[FireSpread] Running live Australia cycle (network={cfg['network']}, netuid={netuid}, "
+        f"submit={args.submit}, remote_miners={len(validator.remote_endpoints)})...",
         flush=True,
     )
     payload = validator.run_live_cycle(
