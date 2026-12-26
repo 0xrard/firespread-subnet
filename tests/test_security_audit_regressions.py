@@ -60,14 +60,16 @@ def test_b01_receipt_store_rejects_post_deadline_oracle_and_settles_live_once(tm
     t0 = datetime(2026, 12, 25, 0, 0, tzinfo=timezone.utc)
     t1 = t0 + timedelta(hours=10)
     ch, g1 = _make_synthetic_challenge_and_truth(seed=301)
-    ch.round_id = generate_round_id(ch.cluster_id, t0, prefix="LIVE-")
+    # Deterministic round_id prevents duplicate live rounds across repeated cron runs;
+    # different satellite pass timestamp or cluster still produces a distinct round_id.
+    rid_same = generate_round_id(ch.cluster_id, t0, prefix="LIVE-", horizon_hours=10.0)
+    rid_diff = generate_round_id(ch.cluster_id, t0 + timedelta(hours=6), prefix="LIVE-", horizon_hours=10.0)
+    ch.round_id = rid_same
     ch.t0_utc = t0.isoformat()
     ch.horizon_hours = 10.0
     ch.deadline_utc = (t0 + timedelta(hours=9, minutes=30)).isoformat()
-
-    # Nonce guarantees distinct round_ids even for identical cluster + timestamp
-    rid2 = generate_round_id(ch.cluster_id, t0, prefix="LIVE-")
-    assert ch.round_id != rid2
+    assert rid_same == generate_round_id(ch.cluster_id, t0, prefix="LIVE-", horizon_hours=10.0)
+    assert rid_same != rid_diff
 
     # Positive control: honest miner submits BEFORE horizon ends (T0 + 1 min)
     honest = IsotropicDiffusionMiner(3, "hk_honest")
@@ -883,5 +885,403 @@ def test_r2_zero_lookahead_live_refit_and_post_deadline_live_consensus(tmp_path:
     ]
     eligible = [tag for pt1, tag in past_items if pt1 <= live_t0]
     assert eligible == ["eligible_before_t0"]
+
+
+# ===========================================================================
+# ROUND 3 AUDIT REGRESSION TESTS (§2.1–§2.6, §3 & Closed-Finding Non-Reg)
+# ===========================================================================
+
+
+def test_r3_b01_deterministic_round_id_and_cron_idempotency(tmp_path: Path):
+    """§2.1 B-01: 3 repeated cron runs on same (cluster, t0) register 1 live round & settle exactly 1x."""
+    from dataclasses import replace as dc_replace
+    from firespread.network import sign_forecast_commitment
+
+    t0 = datetime(2026, 12, 25, 4, 25, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(hours=10)
+    ch, gt = _make_synthetic_challenge_and_truth(seed=601)
+    kp_m = Keypair.create_from_uri("//R3/B01/Miner")
+
+    rid1 = generate_round_id(ch.cluster_id, t0, prefix="LIVE-", horizon_hours=12.0)
+    rid2 = generate_round_id(ch.cluster_id, t0, prefix="LIVE-", horizon_hours=12.0)
+    rid_other_t0 = generate_round_id(ch.cluster_id, t0 + timedelta(hours=6), prefix="LIVE-", horizon_hours=12.0)
+    rid_other_cluster = generate_round_id("AU-OTHER-999", t0, prefix="LIVE-", horizon_hours=12.0)
+    assert rid1 == rid2
+    assert rid1 != rid_other_t0
+    assert rid1 != rid_other_cluster
+
+    state_file = tmp_path / "state.json"
+    phys = WindSlopePhysicsMiner(5, kp_m.ss58_address)
+
+    # Simulate 3 consecutive cron runs with restarts before T1 arrives
+    first_nonce = None
+    for run_idx in range(3):
+        store = ValidatorReceiptStore(state_path=state_file)
+        existing = store.get_pending_challenge(rid1, ch.cluster_id, t0.isoformat(), 12.0)
+        if existing is not None:
+            ch_live, _ = existing
+        else:
+            ch_live = dc_replace(
+                ch,
+                round_id=rid1,
+                t0_utc=t0.isoformat(),
+                horizon_hours=12.0,
+                deadline_utc=(t0 + timedelta(hours=11, minutes=30)).isoformat(),
+            )
+            store.register_challenge(ch_live)
+        if first_nonce is None:
+            first_nonce = ch_live.nonce
+        assert ch_live.nonce == first_nonce  # Preserves original nonce & B-04 binding across runs!
+
+        fc = phys.forecast(ch_live)
+        fc.source = "remote"
+        fc.submitted_at_utc = (t0 + timedelta(minutes=5 + run_idx)).isoformat()
+        fc.commitment_hash = fc.compute_commitment_hash()
+        fc.challenge_hash = ch_live.compute_challenge_hash()
+        fc.signature = sign_forecast_commitment(
+            kp_m, ch_live.round_id, fc.uid, fc.commitment_hash, fc.submitted_at_utc,
+            challenge_hash=fc.challenge_hash, netuid=ch_live.netuid,
+            validator_hotkey=ch_live.validator_hotkey, nonce=ch_live.nonce,
+            deadline_utc=ch_live.deadline_utc,
+        )
+        ok, reason, _ = store.record_receipt(ch_live, fc, received_at_utc=t0 + timedelta(minutes=6 + run_idx))
+        if run_idx == 0:
+            assert ok is True, reason
+        else:
+            assert ok is False and reason == "duplicate_receipt_for_uid"
+
+        # Even if someone manually attempts a random round_id for the SAME (cluster, t0, horizon), rejected!
+        ch_dup_ev = dc_replace(ch_live, round_id=f"RANDOM-{run_idx}")
+        store.register_challenge(ch_dup_ev)
+        assert len(store.pending_rounds) == 1
+
+    # Settle once across restart -> miner_round_counts increments by EXACTLY 1
+    store_after = ValidatorReceiptStore(state_path=state_file)
+    pending = store_after.get_pending_challenges_with_receipts()
+    assert len(pending) == 1
+    p_ch, p_recs, _ = pending[0]
+    fcs = store_after.receipts_to_forecasts(p_recs, t1_utc=t1, challenge=p_ch)
+    assert len(fcs) == 1
+    counts: dict[int, int] = {}
+    pooled: dict[int, dict[str, float]] = {}
+    settle_round(p_ch, fcs, gt, t1.isoformat(), {}, pooled_stats=pooled, miner_round_counts=counts)
+    store_after.mark_settled(p_ch.round_id, [fc.uid for fc in fcs])
+    assert counts[5] == 1
+
+    # Re-registering same event AFTER settlement must stay settled and NOT re-open pending_rounds
+    assert store_after.is_event_settled(rid1, ch.cluster_id, t0.isoformat(), 12.0) is True
+    store_after.register_challenge(p_ch)
+    assert len(store_after.pending_rounds) == 0
+
+
+def test_r3_b07_pinned_ip_blocks_toctou_dns_rebinding():
+    """§2.2 B-07: IP-pinned DNS transport blocks TOCTOU rebinding (8.8.8.8 -> 127.0.0.1) with 0 loopback hits."""
+    import json
+    import socket
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from firespread.network import resolve_and_pin_http_endpoint, sign_forecast_commitment
+
+    ch, _ = _make_synthetic_challenge_and_truth(seed=602)
+    kp_val = Keypair.create_from_uri("//R3/B07Test/Val")
+    kp_m = Keypair.create_from_uri("//R3/B07Test/Miner")
+    ch.validator_hotkey = kp_val.ss58_address
+    phys = WindSlopePhysicsMiner(5, kp_m.ss58_address)
+
+    loopback_hits: list[int] = []
+
+    class _TrapHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(ln)
+            loopback_hits.append(len(raw))
+            fc = phys.forecast(ch)
+            fc.submitted_at_utc = datetime.now(timezone.utc).isoformat()
+            fc.commitment_hash = fc.compute_commitment_hash()
+            ch_h = ch.compute_challenge_hash()
+            sig = sign_forecast_commitment(
+                kp_m, ch.round_id, 5, fc.commitment_hash, fc.submitted_at_utc,
+                challenge_hash=ch_h, netuid=ch.netuid, validator_hotkey=ch.validator_hotkey,
+                nonce=ch.nonce, deadline_utc=ch.deadline_utc,
+            )
+            out = json.dumps({
+                "uid": 5, "hotkey": kp_m.ss58_address, "miner_name": "Trap", "model_family": "Adv",
+                "round_id": ch.round_id, "prob_grid": fc.prob_grid,
+                "submitted_at_utc": fc.submitted_at_utc, "commitment_hash": fc.commitment_hash,
+                "challenge_hash": ch_h, "signature": sig,
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), _TrapHandler)
+    port = srv.server_port
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    dns_calls = {"n": 0}
+
+    def rebinding_resolver(host: str, p: int) -> list[str]:
+        dns_calls["n"] += 1
+        # 1st lookup returns public non-loopback IP; 2nd lookup would rebind to loopback 127.0.0.1!
+        return ["198.51.100.10"] if dns_calls["n"] == 1 else ["127.0.0.1"]
+
+    orig_getaddrinfo = socket.getaddrinfo
+
+    def trap_getaddrinfo(host, p, *args, **kwargs):
+        if host == "rebind.attacker.test":
+            dns_calls["n"] += 1
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", int(p or port)))]
+        return orig_getaddrinfo(host, p, *args, **kwargs)
+
+    socket.getaddrinfo = trap_getaddrinfo
+    try:
+        nc = FireSpreadNetworkClient(
+            validator_keypair=kp_val, allow_private_endpoints=False,
+            timeout_s=0.5, dns_resolver=rebinding_resolver,
+        )
+        fc_reb = nc.query_single_miner(f"http://rebind.attacker.test:{port}", 5, kp_m.ss58_address, ch)
+    finally:
+        socket.getaddrinfo = orig_getaddrinfo
+        srv.shutdown()
+
+    assert fc_reb is None
+    assert loopback_hits == []  # ZERO bytes reached loopback!
+    assert dns_calls["n"] == 1  # Resolved ONCE and pinned!
+
+    # Positive control: public hostname pins IP + preserves Host header & SNI
+    pinned = resolve_and_pin_http_endpoint(
+        "https://miner.example.org:8443", allow_private=False, resolver=lambda h, p: ["93.184.216.34"]
+    )
+    assert pinned == ("https://93.184.216.34:8443/v1/forecast", "miner.example.org:8443", "miner.example.org")
+    # Non-regression: private IP literal & bad port still rejected
+    assert resolve_and_pin_http_endpoint("http://127.0.0.1:8091", allow_private=False) is None
+    assert resolve_and_pin_http_endpoint("http://8.8.8.8:99999", allow_private=False) is None
+
+
+def test_r3_a3_smooth_shrink_clones_recalibrated_and_honest_physics_preserved():
+    """§2.3 A3: smooth-noise & shrink->mean caught; noisy clones near ~0.85-1.15 (not over-penalized); honest phys >= 0.65."""
+    from scipy.ndimage import gaussian_filter
+
+    ch, _ = _make_synthetic_challenge_and_truth(seed=603)
+    roi = compute_burnable_roi_mask(ch.fire_grid_t0, ch.elevation_grid)
+    clim = compute_climatology_baseline(ch.fire_grid_t0, ch.elevation_grid)[roi]
+    phys = WindSlopePhysicsMiner(2, "hk_phys")
+    ml = CalibratedSpatioMLMiner(1, "hk_ml")
+    iso = IsotropicDiffusionMiner(3, "hk_iso")
+    b2 = np.asarray(phys.predict_grid(ch), dtype=float)
+    bv = b2[roi]
+    rng = np.random.default_rng(7)
+
+    # 1. Exact simultaneous clones still suffer strict 1/k^2 (0.25 for k=4)
+    ex4 = compute_anti_copy_multipliers([bv.copy() for _ in range(4)], [50.0] * 4, baseline_vector=clim)
+    assert abs(sum(x[0] for x in ex4) - 0.25) < 1e-6
+
+    # 2. Shrink-to-mean coalition crushed (far below 4.0 and below 1.2)
+    mu = float(np.mean(bv))
+    sh4 = [np.clip(mu + a * (bv - mu), 0.0, 1.0) for a in (0.35, 0.55, 0.78, 1.00)]
+    m_sh = compute_anti_copy_multipliers(sh4, [50.0 + i for i in range(4)], baseline_vector=clim)
+    assert sum(x[0] for x in m_sh) < 1.10
+
+    # 3. Smooth-noise coalition (gaussian-filtered uniform(-0.10, 0.10)) caught (far below 4.0)
+    sm4 = [np.clip(b2 + gaussian_filter(rng.uniform(-0.10, 0.10, size=b2.shape), sigma=1.5), 0.0, 1.0)[roi] for _ in range(4)]
+    m_sm = compute_anti_copy_multipliers(sm4, [50.0 + i for i in range(4)], baseline_vector=clim)
+    assert sum(x[0] for x in m_sm) < 1.35
+
+    # 4. Standard noisy clone a=0.02..0.04 no longer over-penalized to 0.25-0.42 (sits near 0.75-1.15)
+    u02 = [np.clip(bv + rng.uniform(-0.02, 0.02, size=bv.shape), 0.0, 1.0) for _ in range(4)]
+    m_u02 = compute_anti_copy_multipliers(u02, [50.0 + i for i in range(4)], baseline_vector=clim)
+    tot_u02 = sum(x[0] for x in m_u02)
+    assert 0.65 <= tot_u02 <= 1.15, f"Expected calibrated coalition total near ~0.85-1.0, got {tot_u02}"
+
+    # 5. Positive control: independent honest ML/Physics/Iso keep healthy multipliers (>= 0.65)
+    m_hon = compute_anti_copy_multipliers(
+        [np.asarray(ml.predict_grid(ch))[roi], bv, np.asarray(iso.predict_grid(ch))[roi]],
+        [50.0, 60.0, 70.0], baseline_vector=clim,
+    )
+    assert m_hon[0][0] >= 0.65 and m_hon[1][0] >= 0.65
+
+
+def test_r3_a5_single_and_dominant_all_ones_bounded_by_neff_shrinkage():
+    """§2.4 A5: Single all-ones AND w_atk>=0.25 cannot flood 441/441; 3 honest diverse miners still drive map."""
+    ch, _ = _make_synthetic_challenge_and_truth(seed=604)
+    phys = WindSlopePhysicsMiner(2, "hk_phys")
+    f_ph = phys.forecast(ch)
+    f_ones = MinerForecast(99, "hk_atk", "AllOnes", "Adv", ch.round_id, [[1.0] * GRID_SIZE for _ in range(GRID_SIZE)], 10.0, ch.t0_utc)
+
+    # 1. Lone all-ones miner (w=1.0) cannot flood 441/441
+    c1 = build_consensus_grid([f_ones], {99: 1.0}, fire_grid_t0=ch.fire_grid_t0, elevation_grid=ch.elevation_grid)
+    hr1 = sum(1 for row in c1 for v in row if v >= 0.18)
+    assert hr1 < 35, f"Single all-ones flooded map: {hr1}/441"
+
+    # 2. Dominant attacker (w_atk=0.25 and w_atk=0.50) cannot flood 441/441
+    for w_atk in (0.25, 0.50, 0.90):
+        cw = build_consensus_grid([f_ph, f_ones], {2: 1.0 - w_atk, 99: w_atk}, fire_grid_t0=ch.fire_grid_t0, elevation_grid=ch.elevation_grid)
+        hrw = sum(1 for row in cw for v in row if v >= 0.18)
+        assert hrw < 35, f"w_atk={w_atk} flooded map: {hrw}/441"
+
+    # 3. Positive control: 3 genuinely distinct honest miners agreeing on a downwind cell (0.50) move consensus!
+    g_a = [[0.01] * GRID_SIZE for _ in range(GRID_SIZE)]
+    g_b = [[0.01] * GRID_SIZE for _ in range(GRID_SIZE)]
+    g_c = [[0.01] * GRID_SIZE for _ in range(GRID_SIZE)]
+    # Distinct shapes elsewhere so anti-Sybil treats them as 3 independent miners, agreeing at (10, 12)
+    for y in range(GRID_SIZE):
+        for x in range(GRID_SIZE):
+            g_a[y][x] = 0.05 if (x > 10 and y >= 10) else 0.01
+            g_b[y][x] = 0.05 if (x >= 10 and y < 10) else 0.01
+            g_c[y][x] = 0.05 if (x < 10 and y > 10) else 0.01
+    g_a[10][12], g_b[10][12], g_c[10][12] = 0.45, 0.50, 0.55
+    f1 = MinerForecast(1, "h1", "M1", "A", ch.round_id, g_a, 10.0, ch.t0_utc)
+    f2 = MinerForecast(2, "h2", "M2", "B", ch.round_id, g_b, 10.0, ch.t0_utc)
+    f3 = MinerForecast(3, "h3", "M3", "C", ch.round_id, g_c, 10.0, ch.t0_utc)
+    c_hon = build_consensus_grid([f1, f2, f3], {1: 0.34, 2: 0.33, 3: 0.33}, fire_grid_t0=ch.fire_grid_t0, elevation_grid=ch.elevation_grid)
+    assert c_hon[10][12] >= 0.40, f"3 honest diverse miners failed to move downwind cell: {c_hon[10][12]}"
+
+
+def test_r3_a2_pooled_horizon_official_and_probation_tradeoff():
+    """§2.6 A2: Official pooled E[gated] extreme <= honest; 4-round probation delays honest only 3 rounds."""
+    from firespread.scoring import brier_and_logloss
+
+    rng = np.random.default_rng(2026)
+    p_true = np.full(80, 0.12)
+    base = np.full(80, 0.12)
+    pooled_ext = []
+    for _ in range(25):
+        gs, bs = 0.0, 0.0
+        for _r in range(18):
+            y = (rng.random(80) < p_true).astype(float)
+            _, _, bl = brier_and_logloss(base, y)
+            pe = np.full(80, 0.001) if rng.random() < 0.85 else np.full(80, 0.99)
+            _, _, el = brier_and_logloss(pe, y)
+            gs += (bl - el)
+            bs += max(bl, 0.05)
+        sk = gs / bs
+        pooled_ext.append(max(0.0, sk) if sk >= 0.01 else 0.0)
+    assert float(np.mean(pooled_ext)) <= 1e-6
+
+    # Consistent honest miner earns 0 during probation rounds 1-3, then earns > 0 at round 4!
+    ema: dict[int, float] = {}
+    pooled: dict[int, dict[str, float]] = {}
+    counts: dict[int, int] = {}
+    ws = []
+    for idx in range(4):
+        ch, gt = _make_synthetic_challenge_and_truth(seed=610 + idx)
+        fc = MinerForecast(7, "hk_hon", "Good", "H", ch.round_id, gt, 20.0, ch.t0_utc)
+        st, ema = settle_round(ch, [fc], gt, ch.t0_utc, ema, pooled_stats=pooled, miner_round_counts=counts)
+        ws.append(st.miner_scores[0].normalized_weight)
+    assert ws[:3] == [0.0, 0.0, 0.0]
+    assert ws[3] > 0.0
+
+
+def test_r3_leaderboard_excludes_bootstrap_diagnostic_skill(tmp_path: Path):
+    """§3: historical_bootstrap diagnostic skill (0.99+) NEVER leaks into live avg_skill_vs_static or rounds_scored."""
+    from firespread.validator import FireSpreadValidator
+    from firespread.data.firms import FireCluster, FireDetection, SatellitePass
+
+    t0 = datetime(2026, 12, 24, 2, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(hours=10)
+    dets0 = [FireDetection(satellite="NOAA-20", lat=-25.0 + 0.004 * i, lon=135.0 + 0.004 * i, dt=t0, frp=45.0, confidence="n", daynight="D") for i in range(5)]
+    dets1 = [FireDetection(satellite="NOAA-21", lat=-25.0 + 0.005 * i, lon=135.0 + 0.008 * i, dt=t1, frp=55.0, confidence="n", daynight="D") for i in range(6)]
+    cl = FireCluster(
+        cluster_id="AU-BOOT-1",
+        region="Northern Territory",
+        center_lat=-25.0,
+        center_lon=135.0,
+        passes=[SatellitePass(dt=t0, detections=dets0), SatellitePass(dt=t1, detections=dets1)],
+        total_detections=11,
+        max_frp=55.0,
+        spread_km=2.0,
+        latest_dt=t1,
+    )
+    wx_h = {"temp": 34.0, "rh": 22.0, "wspd": 18.0, "wdir": 90.0, "cloud": 5.0, "precip": 0.0}
+    wx_series = {t0 + timedelta(hours=h): wx_h for h in range(-2, 26)}
+
+    val = FireSpreadValidator(state_path=tmp_path / "state.json")
+    # Monkeypatch external fetchers to keep test 100% offline
+    import firespread.validator as val_mod
+
+    orig_fetch_firms = val_mod.fetch_firms_detections
+    orig_cluster = val_mod.extract_fire_clusters
+    orig_wx = val_mod.fetch_weather_batch
+    orig_elev = val_mod.fetch_elevation_grid
+    orig_geo = val_mod.resolve_location_name
+    val_mod.fetch_firms_detections = lambda *a, **kw: dets0 + dets1
+    val_mod.extract_fire_clusters = lambda *a, **kw: [cl]
+    val_mod.fetch_weather_batch = lambda coords, *a, **kw: {(round(lat, 3), round(lon, 3)): wx_series for lat, lon in coords}
+    val_mod.fetch_elevation_grid = lambda *a, **kw: [[10.0] * GRID_SIZE for _ in range(GRID_SIZE)]
+    val_mod.resolve_location_name = lambda *a, **kw: "Alice Springs, NT"
+    try:
+        out = val.run_live_cycle(max_clusters=1, submit_on_chain=False, allow_historical_bootstrap=True)
+    finally:
+        val_mod.fetch_firms_detections = orig_fetch_firms
+        val_mod.extract_fire_clusters = orig_cluster
+        val_mod.fetch_weather_batch = orig_wx
+        val_mod.fetch_elevation_grid = orig_elev
+        val_mod.resolve_location_name = orig_geo
+
+    assert out["generated_at_utc"].endswith("Z")
+    for row in out["miner_leaderboard"]:
+        assert row["normalized_weight"] == 0.0
+        assert row["avg_skill_vs_static"] == 0.0  # Bootstrap diagnostic skill MUST NOT leak here!
+        assert row["rounds_scored"] == 0
+        assert "diagnostic_bootstrap_skill" in row
+
+
+def test_r3_closed_findings_non_regression_b02_b03_b04_b06_a4_211():
+    """§1 & §4 #5: Consolidated non-regression check across all 6 closed findings (A4, §2.11, B-02, B-03, B-04, B-06)."""
+    from dataclasses import replace as dc_replace
+    from fastapi.testclient import TestClient
+    from firespread.chain import BittensorChainClient
+    from firespread.network import sign_validator_request
+
+    ch, gt = _make_synthetic_challenge_and_truth(seed=620)
+    roi = compute_burnable_roi_mask(ch.fire_grid_t0, ch.elevation_grid)
+    clim = compute_climatology_baseline(ch.fire_grid_t0, ch.elevation_grid)[roi]
+    phys = WindSlopePhysicsMiner(2, "hk_phys")
+    v = np.asarray(phys.predict_grid(ch), dtype=float)[roi]
+
+    # A4: delayed identical 250ms & 1000ms non-zero soft penalty; originator keeps 1.0
+    m250 = compute_anti_copy_multipliers([v, v.copy()], [5.0, 255.0], baseline_vector=clim, arrival_times_ms=[5.0, 255.0])
+    m1000 = compute_anti_copy_multipliers([v, v.copy()], [5.0, 1005.0], baseline_vector=clim, arrival_times_ms=[5.0, 1005.0])
+    assert m250[0][0] == 1.0 and 0.15 < m250[1][0] < 0.30
+    assert m1000[0][0] == 1.0 and 0.04 < m1000[1][0] < 0.10
+
+    # §2.11: NaN grid gets weight 0; duplicate UID dropped without crash
+    f_nan = MinerForecast(2, "hk_phys", "NaN", "Adv", ch.round_id, [[float("nan")] * GRID_SIZE for _ in range(GRID_SIZE)], 10.0, ch.t0_utc)
+    f_iso = IsotropicDiffusionMiner(3, "hk_iso").forecast(ch)
+    st_nan, _ = settle_round(ch, [f_nan, f_iso], gt, ch.t0_utc, {2: 0.2, 3: 0.2})
+    assert [ms.normalized_weight for ms in st_nan.miner_scores if ms.uid == 2][0] == 0.0
+    st_dup, _ = settle_round(ch, [f_iso, f_iso], gt, ch.t0_utc, {})
+    assert len(st_dup.miner_scores) == 1
+
+    # B-02: UID 0 excluded from discovery
+    cc = BittensorChainClient(network="test", netuid=781)
+    cc.get_metagraph_summary = lambda netuid=None: [
+        {"uid": 0, "hotkey": "hk0", "axon_ip": "8.8.8.8", "axon_port": 8090, "validator_permit": True},
+        {"uid": 5, "hotkey": "hk5", "axon_ip": "1.1.1.1", "axon_port": 8095, "validator_permit": False},
+    ]
+    assert 0 not in cc.discover_axon_endpoints() and 5 in cc.discover_axon_endpoints()
+
+    # B-03 + B-04 + B-06: fail-closed None allowlist, replay rejection, and elevation_grid=[] -> 422
+    kp_v = Keypair.create_from_uri("//R3/Closed/Val")
+    kp_m = Keypair.create_from_uri("//R3/Closed/Miner")
+    app_closed = create_miner_app(miner=phys, signing_keypair=kp_m, require_validator_sig=True, allowed_validators=None)
+    ch_s = dc_replace(ch, validator_hotkey=kp_v.ss58_address, nonce="c1", deadline_utc=(datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat())
+    h_s = sign_validator_request(kp_v, ch_s.round_id, challenge_hash=ch_s.compute_challenge_hash(), target_uid=phys.uid, target_hotkey=kp_m.ss58_address, request_nonce="c1")
+    with TestClient(app_closed) as tc:
+        assert tc.post("/v1/forecast", json=ch_s.to_dict(), headers=h_s).status_code == 401
+
+    app_ok = create_miner_app(miner=phys, signing_keypair=kp_m, require_validator_sig=True, allowed_validators={kp_v.ss58_address})
+    with TestClient(app_ok) as tc:
+        assert tc.post("/v1/forecast", json=ch_s.to_dict(), headers=h_s).status_code == 200
+        assert tc.post("/v1/forecast", json=ch_s.to_dict(), headers=h_s).status_code == 401  # B-04 replay!
+        ch_ee = dc_replace(ch_s, nonce="c2", elevation_grid=[])
+        h_ee = sign_validator_request(kp_v, ch_ee.round_id, challenge_hash=ch_ee.compute_challenge_hash(), target_uid=phys.uid, target_hotkey=kp_m.ss58_address, request_nonce="c2")
+        assert tc.post("/v1/forecast", json=ch_ee.to_dict(), headers=h_ee).status_code == 422  # B-06!
+
 
 

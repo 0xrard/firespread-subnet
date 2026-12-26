@@ -162,8 +162,12 @@ def main() -> None:
         )
     results.sort(key=lambda x: x["avg_proper_loss"])
 
+    raw_gen = str(snap.get("generated_at_utc", ""))
+    norm_gen = raw_gen.split(".")[0].replace("+00:00", "") + "Z" if raw_gen else ""
+
     summary = {
         "source_artifact": "web/public/data/firespread_snapshot.json",
+        "snapshot_generated_at_utc": norm_gen,
         "valid_rounds": valid_rounds,
         "voided_rounds": voided_rounds,
         "climatology_baseline_avg_brier": round(float(np.mean(base_briers)), 5),

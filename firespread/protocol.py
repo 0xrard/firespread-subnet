@@ -10,11 +10,21 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 
-def generate_round_id(cluster_id: str, t0_dt: datetime, prefix: str = "") -> str:
-    """Create a round_id containing an unpredictable 32-bit validator nonce."""
-    nonce = secrets.token_hex(4)
+def generate_round_id(
+    cluster_id: str,
+    t0_dt: datetime,
+    prefix: str = "",
+    horizon_hours: float = 12.0,
+) -> str:
+    """Create a deterministic canonical round_id per (cluster_id, t0_dt, horizon_hours) (B-01).
+
+    Idempotency across repeated cron runs is enforced by deterministic round_id; cryptographic
+    per-challenge uniqueness and anti-replay binding (B-04) live in `FireChallenge.nonce` and
+    per-request `request_nonce`.
+    """
     ts = t0_dt.astimezone(timezone.utc).strftime("%Y%m%d%H%M")
-    base = f"{prefix}{cluster_id}-{ts}-{nonce}" if prefix else f"{cluster_id}-{ts}-{nonce}"
+    h_tag = f"H{int(round(float(horizon_hours)))}"
+    base = f"{prefix}{cluster_id}-{ts}-{h_tag}" if prefix else f"{cluster_id}-{ts}-{h_tag}"
     return base
 
 

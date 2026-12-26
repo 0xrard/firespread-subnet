@@ -68,6 +68,75 @@ def _default_dns_resolver(host: str, port: int) -> list[str]:
     return ips
 
 
+def resolve_and_pin_http_endpoint(
+    endpoint: str,
+    path: str = "/v1/forecast",
+    allow_private: bool = False,
+    resolver: Callable[[str, int], list[str]] | None = None,
+) -> tuple[str, str, str] | None:
+    """Resolve & validate an HTTP(S) endpoint once, returning `(pinned_url, host_header, orig_host)` (B-07).
+
+    Eliminates TOCTOU DNS rebinding by pinning the validated IP literal directly into the request
+    URL so the HTTP client connects to that exact IP without issuing a second DNS lookup.
+    Never raises ValueError on invalid/out-of-range ports (e.g. `:99999`) or malformed URLs.
+    """
+    if not endpoint or not isinstance(endpoint, str):
+        return None
+    try:
+        parsed = urlparse(endpoint)
+        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return None
+    except Exception:
+        return None
+
+    if parsed.scheme not in {"http", "https"}:
+        return None
+    host = parsed.hostname or ""
+    if not host:
+        return None
+    if port < 1 or port > 65535:
+        return None
+
+    pinned_ip: str | None = None
+    try:
+        ipaddress.ip_address(host)
+        if not allow_private and not is_public_routable_ip(host):
+            return None
+        pinned_ip = host
+    except ValueError:
+        # Hostname: validate name rules, resolve ONCE, require EVERY IP public (unless allow_private)
+        low = host.lower().rstrip(".")
+        if not allow_private:
+            if (
+                not low
+                or "." not in low
+                or low in {"localhost", "localhost.localdomain"}
+                or low.endswith((".local", ".internal"))
+            ):
+                return None
+
+        resolve_fn = resolver or _default_dns_resolver
+        try:
+            resolved_ips = resolve_fn(host, port)
+        except Exception:
+            return None
+        if not resolved_ips:
+            return None
+        if not allow_private and not all(is_public_routable_ip(ip) for ip in resolved_ips):
+            return None
+        pinned_ip = str(resolved_ips[0])
+
+    ip_literal = f"[{pinned_ip}]" if ":" in pinned_ip else pinned_ip
+    base_path = parsed.path.rstrip("/")
+    full_path = f"{base_path}{path}" if path else (base_path or "/")
+    default_port = 443 if parsed.scheme == "https" else 80
+    pinned_url = f"{parsed.scheme}://{ip_literal}:{port}{full_path}"
+    orig_host_fmt = f"[{host}]" if ":" in host else host
+    host_header = f"{orig_host_fmt}:{port}" if port != default_port else orig_host_fmt
+    return pinned_url, host_header, host
+
+
 def validate_http_endpoint(
     endpoint: str,
     allow_private: bool = False,
@@ -77,46 +146,17 @@ def validate_http_endpoint(
 
     Never raises ValueError on invalid/out-of-range ports (e.g. `:99999`) or malformed URLs.
     """
-    if not endpoint or not isinstance(endpoint, str):
-        return False
-    try:
-        parsed = urlparse(endpoint)
-        port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
-    except ValueError:
-        return False
-    except Exception:
-        return False
-
-    if parsed.scheme not in {"http", "https"}:
-        return False
-    host = parsed.hostname or ""
-    if not host:
-        return False
-    if port < 1 or port > 65535:
-        return False
     if allow_private:
-        return True
-
-    # Literal IP address check
-    try:
-        ipaddress.ip_address(host)
-        return is_public_routable_ip(host)
-    except ValueError:
-        pass
-
-    # Hostname check: reject obvious local names and resolve DNS to ensure EVERY resolved IP is public
-    low = host.lower().rstrip(".")
-    if not low or "." not in low or low in {"localhost", "localhost.localdomain"} or low.endswith((".local", ".internal")):
-        return False
-
-    resolve_fn = resolver or _default_dns_resolver
-    try:
-        resolved_ips = resolve_fn(host, port)
-    except Exception:
-        return False
-    if not resolved_ips:
-        return False
-    return all(is_public_routable_ip(ip) for ip in resolved_ips)
+        # Preserve local-dev/TestClient allowance even for synthetic hostnames like `testserver`
+        if not endpoint or not isinstance(endpoint, str):
+            return False
+        try:
+            parsed = urlparse(endpoint)
+            port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+        except Exception:
+            return False
+        return parsed.scheme in {"http", "https"} and bool(parsed.hostname) and (1 <= port <= 65535)
+    return resolve_and_pin_http_endpoint(endpoint, path="", allow_private=False, resolver=resolver) is not None
 
 
 def canonical_forecast_bytes(
@@ -389,6 +429,7 @@ class FireSpreadNetworkClient:
         max_response_bytes: int = MAX_PAYLOAD_BYTES,
         round_deadline_s: float = ROUND_TOTAL_DEADLINE_S,
         max_timestamp_skew_s: float = 120.0,
+        dns_resolver: Callable[[str, int], list[str]] | None = None,
     ) -> None:
         self.validator_keypair = validator_keypair
         # Strictly clamp timeout to LATENCY_HARD_MS (4.0s) so no >4.0s response enters consensus
@@ -398,6 +439,7 @@ class FireSpreadNetworkClient:
         self.max_response_bytes = int(max_response_bytes)
         self.round_deadline_s = float(round_deadline_s)
         self.max_timestamp_skew_s = float(max_timestamp_skew_s)
+        self.dns_resolver = dns_resolver
 
     def _prepare_challenge(self, challenge: FireChallenge) -> FireChallenge:
         if self.validator_keypair is not None:
@@ -415,20 +457,37 @@ class FireSpreadNetworkClient:
         client: httpx.Client | None = None,
         batch_start_monotonic: float | None = None,
     ) -> MinerForecast | None:
-        """Send FireChallenge to one miner HTTP endpoint and cryptographically verify its response."""
+        """Send FireChallenge to one miner HTTP endpoint using IP-pinned DNS validation & sr25519 binding."""
         # Allow private endpoints automatically only when caller passes an in-memory TestClient
         is_test_client = client is not None and type(client).__name__ == "TestClient"
-        if not validate_http_endpoint(endpoint, allow_private=(self.allow_private_endpoints or is_test_client)):
-            return None
+        pinned_sni: str | None = None
+        host_header: str | None = None
+        if is_test_client:
+            if not validate_http_endpoint(endpoint, allow_private=True):
+                return None
+            url = endpoint.rstrip("/") + "/v1/forecast"
+        else:
+            pinned = resolve_and_pin_http_endpoint(
+                endpoint,
+                path="/v1/forecast",
+                allow_private=self.allow_private_endpoints,
+                resolver=self.dns_resolver,
+            )
+            if pinned is None:
+                return None
+            url, host_header, orig_host = pinned
+            if url.startswith("https://"):
+                pinned_sni = orig_host
 
         challenge = self._prepare_challenge(challenge)
         ch_hash = challenge.compute_challenge_hash()
-        url = endpoint.rstrip("/") + "/v1/forecast"
         headers = {
             "Content-Type": "application/json",
             "X-FireSpread-Protocol": PROTOCOL_VERSION,
             "X-FireSpread-Challenge-Hash": ch_hash,
         }
+        if host_header is not None:
+            headers["Host"] = host_header
         if self.validator_keypair is not None:
             headers.update(
                 sign_validator_request(
@@ -441,6 +500,7 @@ class FireSpreadNetworkClient:
             )
 
         body = challenge.to_dict()
+        req_extensions = {"sni_hostname": pinned_sni.encode("ascii")} if pinned_sni else None
         sent_utc = datetime.now(timezone.utc)
         t0 = time.perf_counter()
         ref_start = batch_start_monotonic if batch_start_monotonic is not None else t0
@@ -452,13 +512,28 @@ class FireSpreadNetworkClient:
                         return None
                     data = resp.json()
                 else:
-                    with client.stream("POST", url, json=body, headers=headers, timeout=self.timeout_s) as resp:
+                    with client.stream(
+                        "POST",
+                        url,
+                        json=body,
+                        headers=headers,
+                        follow_redirects=False,
+                        timeout=self.timeout_s,
+                        extensions=req_extensions,
+                    ) as resp:
                         if resp.status_code != 200:
                             return None
                         data = _read_bounded_json(resp, self.max_response_bytes)
             else:
-                with httpx.Client(timeout=self.timeout_s) as tmp_client:
-                    with tmp_client.stream("POST", url, json=body, headers=headers) as resp:
+                with httpx.Client(timeout=self.timeout_s, follow_redirects=False) as tmp_client:
+                    with tmp_client.stream(
+                        "POST",
+                        url,
+                        json=body,
+                        headers=headers,
+                        follow_redirects=False,
+                        extensions=req_extensions,
+                    ) as resp:
                         if resp.status_code != 200:
                             return None
                         data = _read_bounded_json(resp, self.max_response_bytes)

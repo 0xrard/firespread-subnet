@@ -103,7 +103,7 @@ class MyCustomFireModel(BaseFireMiner):
         # challenge provides:
         # - fire_grid_t0 (21x21 active VIIRS detections)
         # - frp_grid_t0 (21x21 Fire Radiative Power in MW)
-        # - elevation_grid (21x21 Copernicus 90m DEM fetched within <=5.5 km of hotspots; 0.0 m = ocean; >5.5 km defaults to 25m land)
+        # - elevation_grid (21x21 Copernicus 90m DEM fetched within <=5.5 km of hotspots; 0.0 m = ocean; >5.5 km or failed fetch defaults to 10.0 m generic land)
         # - weather (temp_c, rh_pct, wind_speed_kmh, ux, uy, precip_mm, antecedent_rain_72h_mm, cloud_cover_pct)
         features = extract_enriched_features(challenge)  # (441, 18) feature matrix
         probs = my_model.predict_proba(features).reshape(21, 21)
@@ -120,8 +120,8 @@ Then pass your instance directly into `create_miner_app(miner=MyCustomFireModel(
 - **Endpoint:** `POST /v1/forecast` with a pure ASGI **streaming `256 KB` body cap** (oversized chunked bodies without `Content-Length` are terminated mid-stream with `HTTP 413` before full buffering).
 - **Hard Timeout:** Strict **`4000 ms` (`4.0 s`)** enforced in both the HTTP client and scoring (`<= 1500 ms` receives full `1.0×` timeliness multiplier; linear decay to `0.5×` at `4000 ms`; `> 4000 ms` rejected).
 - **Strict Matrix Validation:** `fire_grid_t0`, `frp_grid_t0`, `elevation_grid`, and returned `prob_grid` must all be finite floats with exact shape **`21×21`** (empty `elevation_grid=[]` is explicitly rejected with **`HTTP 422`**; returned probabilities must lie in `[0.0, 1.0]`).
-- **Two-Way Bound `sr25519` Signatures (Fail-Closed):**
-  1. **Validator → Miner Request:** Signed over `{protocol: "firespread/v2", type: "challenge_request", round_id, challenge_hash, target_uid, target_hotkey, request_nonce, validator, timestamp}` with canonical float/int `challenge_hash` normalization and nonce replay protection (`120 s` freshness window). If `allowed_validators` is unconfigured (`None`) or empty, the server fails closed (`HTTP 401`).
+- **Two-Way Bound `sr25519` Signatures (Fail-Closed) & IP-Pinned Transport:**
+  1. **Validator → Miner Request:** Signed over `{protocol: "firespread/v2", type: "challenge_request", round_id, challenge_hash, target_uid, target_hotkey, request_nonce, validator, timestamp}` with canonical float/int `challenge_hash` normalization and nonce replay protection (`120 s` freshness window). If `allowed_validators` is unconfigured (`None`) or empty, the server fails closed (`HTTP 401`). The validator resolves hostname DNS once, verifies every IP is public, and pins the validated IP on connect (`Host`/SNI preserved, `follow_redirects=False`).
   2. **Miner → Validator Response:** Compute `commitment_hash = sha256(canonical_json({uid, hotkey, round_id, prob_grid}))`, echo `challenge_hash`, and sign `{protocol: "firespread/v2", round_id, challenge_hash, netuid, validator_hotkey, nonce, deadline_utc, uid, hotkey, commitment_hash, submitted_at_utc}` with your registered Bittensor `sr25519` hotkey.
   3. Any tampered grid, mismatched challenge/validator/UID/hotkey, stale/backdated `submitted_at_utc`, or invalid signature is cryptographically rejected both on receipt ingestion and before settlement.
 
@@ -129,7 +129,7 @@ Then pass your instance directly into `create_miner_app(miner=MyCustomFireModel(
 
 ## 6. How to Win Emissions (Anti-Gaming Summary)
 
-- **Calibrate probabilities honestly:** Scored with undiscounted linear pooled `0.60 × Brier + 0.40 × (LogLoss / ln 2)` over burnable land cells within `<= 5 km` ROI. Extreme `0.0001` or `0.99` gambling strictly loses expected reward vs calibrated probabilities.
+- **Calibrate probabilities honestly (pooled horizon):** Scored with undiscounted linear pooled `0.60 × Brier + 0.40 × (LogLoss / ln 2)` over burnable land cells within `<= 5 km` ROI. The **multi-round pooled horizon** is the official optimality horizon (`E[gated]` of extreme `0.0001`/`0.99` gambling is `<= honest` pooled).
 - **Beat the 4-bin radial climatology baseline:** Must beat the walk-forward equal-round 4-bin radial baseline (`0`, `1.5`, `3.0`, `5.0 km`) by `>= +1%` pooled skill (pure distance tables without weather, 2-constant persistence, uniform guesses, and ocean-only tricks earn `0.0`).
-- **Don't copy or Sybil:** Continuous cliff-free cluster sharing (`1 / cluster_mass²`) scales down exact simultaneous clones (`1 / k²`), noisy/sign-pattern clones (`a = 0.02..0.06`), and climatology clones across all `k`. Late identical arrivals (`> 200 ms` by validator monotonic arrival time) receive a smoothly smaller cluster share rather than a hard `0.0` cliff, while originators keep `1.0×` credit.
-- **Complete probation & stay consistent:** New UIDs complete a mandatory **4-round probation** (`weight = 0` during rounds 1–3) followed by a 4-round ramp (blocking identity-reset farming); abrupt collapse to flat/uniform garbage immediately cuts banked EMA; missed non-void rounds decay EMA by `0.90×`; cloud-voided rounds freeze EMA unchanged.
+- **Don't copy or Sybil:** Continuous cliff-free 4-channel cluster sharing penalizes exact simultaneous clones quadratically (`1 / k²`) and scales noisy, smooth-noise, and shrink-to-mean coalitions by `1 / cluster_mass^1.15` (keeping total coalition multiplier near `~0.85–1.0` from below without over-penalizing honest models). Late identical arrivals (`> 200 ms` by validator monotonic arrival time) receive a smoothly smaller cluster share rather than a hard `0.0` cliff, while originators keep `1.0×` credit.
+- **Complete probation & stay consistent:** New UIDs complete a mandatory **4-round probation** (`weight = 0` during rounds 1–3, entering full scoring at round 4) followed by a 4-round ramp—blocking identity-reset farming (`0/17`) while delaying honest onboarding by only 3 rounds. Abrupt collapse to flat/uniform garbage immediately cuts banked EMA; missed non-void rounds decay EMA by `0.90×`; cloud-voided rounds freeze EMA unchanged.

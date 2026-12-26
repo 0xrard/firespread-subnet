@@ -83,11 +83,14 @@ CLIMATOLOGY_PRIOR_BINS: tuple[tuple[float, float], ...] = (
 CLIMATOLOGY_PRIOR_STRENGTH_ROUNDS = 10.0  # Equal-round shrinkage preventing 1 outlier fire from spiking baseline
 CLIMATOLOGY_MIN_RATE = 0.008              # Floor preventing LogLoss blow-up on rare outer-ring ignitions
 
-# Continuous cliff-free anti-Sybil & soft arrival-ordered cluster sharing parameters (A3 + A4)
-CLUSTER_RESIDUAL_COS_FLOOR = 0.84   # Residual cosine floor (catches correlated/affine clones, protects honest models)
-CLUSTER_RESIDUAL_COS_SPAN = 0.14    # Smooth ramp from floor to 1.0 (zero cliff!)
-CLUSTER_L1_DECAY_SCALE = 0.040      # Smoothed L1 decay modulating residual cosine
-CLUSTER_PROX_L1_SCALE = 0.011       # Tight raw-space L1 proximity scale (catches near-climatology clones)
+# Continuous cliff-free 4-channel anti-Sybil & soft arrival-ordered cluster sharing (A3 + A4)
+CLUSTER_RESIDUAL_COS_FLOOR = 0.72   # Residual cosine floor (catches smooth-noise & correlated clones)
+CLUSTER_RESIDUAL_COS_SPAN = 0.24    # Smooth ramp from floor to 1.0 (zero cliff!)
+CLUSTER_L1_DECAY_SCALE = 0.12       # Smoothed L1 decay modulating residual cosine
+CLUSTER_AFF_VCOS_FLOOR = 0.960      # Scale/shrink-invariant raw cosine floor (catches shrink->mean)
+CLUSTER_AFF_VCOS_SPAN = 0.035       # Smooth ramp for affine/shrink coalitions
+CLUSTER_AFF_L1_DECAY_SCALE = 0.25   # Gentle L1 decay for affine/shrink coalitions
+CLUSTER_PROX_L1_SCALE = 0.019       # Tight raw-space L1 proximity scale (catches smooth-noise & clim clones)
 CLUSTER_PROX_VCOS_FLOOR = 0.88      # Raw cosine floor for tight proximity cluster detection
 CLUSTER_PROX_VCOS_SPAN = 0.10
 CLUSTER_IID_SMOOTH_K = 7            # 1D moving-average window separating i.i.d. pixel noise from spatial physics
@@ -96,6 +99,7 @@ CLUSTER_IID_RATIO_SPAN = 0.18
 CLUSTER_IID_SM_L1_SCALE = 0.022     # Smoothed L1 scale after denoising
 CLUSTER_IID_VCOS_FLOOR = 0.65       # Denoised cosine floor (ensures random unrelated forecasts stay at 0)
 CLUSTER_IID_VCOS_SPAN = 0.22
+CLUSTER_SOFT_EXPONENT = 1.15        # Soft coalition sharing exponent (~0.85-1.0 total for noisy/smooth/shrink clones; exact clones stay 1/k^2)
 CLUSTER_KERNEL_FLOOR = 0.35         # Retained for backward-compatible imports
 EXACT_CLONE_SIM_THRESHOLD = 0.985   # Exact/near-exact duplicate threshold
 EXACT_CLONE_L1_THRESHOLD = 0.005    # Mean L1 distance threshold for exact clones
@@ -114,19 +118,20 @@ MAX_WEATHER_BYTES = 5 * 1024 * 1024 # 5 MB safety cap for Open-Meteo JSON respon
 MAX_STRING_LEN = 128                # Max length for miner_name / model_family / round_id / region
 COMMIT_DEADLINE_MARGIN_S = 1800.0   # Forecast receipt must arrive >= 30 min before T0 + horizon
 
-# Pooled reward, EMA reputation, anti-banking & robust consensus hardening (A2 + A5)
+# Pooled reward (official E[gated] horizon), EMA reputation, anti-banking & robust consensus (A2 + A5)
 EMA_ALPHA = 0.25
 EMA_ABSENT_DECAY = 0.90             # Decay EMA by 10% per missed non-void round
-EMA_POOLED_DECAY = 1.0              # Exact undiscounted linear pooling (strictly proper; banking stopped by collapse cut)
+EMA_POOLED_DECAY = 1.0              # Exact undiscounted linear pooling (official strictly proper E[gated] horizon)
 EMA_COLLAPSE_SKILL_WARN = -0.15     # Round skill below this triggers rapid EMA collapse decay
 EMA_COLLAPSE_SKILL_CUT = -0.30      # Round skill below this immediately zeroes EMA (stops uniform banking)
 EMA_COLLAPSE_KEEP = 0.20            # Fraction of prior EMA retained on severe performance collapse
 MIN_SKILL_GATE = 0.01               # Must beat calibrated 4-bin climatology baseline by >= +1% pooled
 LOSS_DENOM_FLOOR = 0.05             # Denominator floor preventing quiet-round ratio blow-up
 BRIER_DENOM_FLOOR = 0.02
-CONSENSUS_MAX_MINER_WEIGHT = 0.50   # Per-miner cap (never lifts small weights; excess anchors to climatology)
-CONSENSUS_P_MAX = 0.92              # Plausible probability ceiling for ALL consensus aggregations (incl. single miner)
-NEWCOMER_PROBATION_ROUNDS = 4       # Mandatory probation rounds before new UID earns weight > 0 (stops ID-reset)
+CONSENSUS_MAX_MINER_WEIGHT = 0.35   # Consensus-only per-miner cap (never lifts small weights; excess anchors to climatology)
+CONSENSUS_NEFF_PRIOR = 1.5          # Effective-miner shrinkage prior (n_eff/(n_eff+1.5)) anchoring lone/dominant miners to baseline
+CONSENSUS_P_MAX = 0.92              # Plausible probability ceiling for ALL consensus aggregations
+NEWCOMER_PROBATION_ROUNDS = 4       # Mandatory 4-round probation (r1-r3 weight=0, r4 full; blocks ID-reset 0/17, delays honest only 3 rounds)
 NEWCOMER_RAMP_ROUNDS = 4            # Additional ramp rounds after probation to reach full weight
 
 # Australian major regions for human-readable location naming

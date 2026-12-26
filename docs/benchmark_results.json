@@ -1,5 +1,6 @@
 {
   "source_artifact": "web/public/data/firespread_snapshot.json",
+  "snapshot_generated_at_utc": "2026-12-25T18:43:18ZZ",
   "valid_rounds": 18,
   "voided_rounds": 0,
   "climatology_baseline_avg_brier": 0.0535,
@@ -14,7 +15,7 @@
       "avg_log_loss": 0.18303,
       "avg_proper_loss": 0.13661,
       "pooled_skill_vs_climatology": 0.0318,
-      "normalized_weight": 0.1788
+      "normalized_weight": 0.1853
     },
     {
       "uid": 1,
@@ -25,7 +26,7 @@
       "avg_log_loss": 0.18653,
       "avg_proper_loss": 0.13922,
       "pooled_skill_vs_climatology": 0.0134,
-      "normalized_weight": 0.7884
+      "normalized_weight": 0.7836
     },
     {
       "uid": 2,
@@ -36,7 +37,7 @@
       "avg_log_loss": 0.18977,
       "avg_proper_loss": 0.14123,
       "pooled_skill_vs_climatology": -0.0008,
-      "normalized_weight": 0.0328
+      "normalized_weight": 0.0311
     },
     {
       "uid": 4,

@@ -378,6 +378,7 @@ class FireSpreadValidator:
 
         per_miner_brier: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
         per_miner_skill: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
+        bootstrap_skill: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
         static_briers: list[float] = []
         past_challenges: list[tuple[datetime, FireChallenge]] = []
         past_truths: list[list[list[float]]] = []
@@ -526,12 +527,10 @@ class FireSpreadValidator:
                     past_truths.append(gt_grid)
                     past_t0s.append(ch.fire_grid_t0)
                     past_elevs.append(ch.elevation_grid or None)
-                    static_briers.append(settlement.static_baseline_brier)
                     for ms in settlement.miner_scores:
                         if ms.source == "missing":
                             continue
-                        per_miner_brier.setdefault(ms.uid, []).append(ms.brier_score)
-                        per_miner_skill.setdefault(ms.uid, []).append(ms.skill_vs_static)
+                        bootstrap_skill.setdefault(ms.uid, []).append(ms.skill_vs_static)
 
         self._sync_state_to_store()
 
@@ -599,41 +598,76 @@ class FireSpreadValidator:
                 else None
             )
 
-            ch_live = FireChallenge(
-                round_id=generate_round_id(c.cluster_id, last_pass.dt, prefix="LIVE-"),
+            live_rid = generate_round_id(c.cluster_id, last_pass.dt, prefix="LIVE-", horizon_hours=12.0)
+            existing_pending = self.receipt_store.get_pending_challenge(
+                live_rid,
                 cluster_id=c.cluster_id,
-                region=c.region,
-                center_lat=lat0,
-                center_lon=lon0,
                 t0_utc=last_pass.dt.isoformat(),
                 horizon_hours=12.0,
-                grid_size=GRID_SIZE,
-                cell_size_km=CELL_SIZE_KM,
-                fire_grid_t0=g0,
-                frp_grid_t0=frp0,
-                elevation_grid=elev_grid,
-                weather=wx_fwd,
-                active_pixel_count=len(last_pass.detections),
-                max_frp=last_pass.max_frp,
-                location_name=loc_name,
-                netuid=netuid_val,
-                validator_hotkey=val_hk,
             )
-            self.receipt_store.register_challenge(ch_live, t0_anchors=t0_anchors, commit_block=cur_block)
-            fcs = self._collect_forecasts(ch_live, allow_remote=True, allow_local=True)
+            already_settled = self.receipt_store.is_event_settled(
+                live_rid,
+                cluster_id=c.cluster_id,
+                t0_utc=last_pass.dt.isoformat(),
+                horizon_hours=12.0,
+            )
 
-            # B-01 #2: Persist valid pre-outcome receipts FIRST; exclude any post-deadline/rejected
-            # forecast from BOTH settlement AND published live consensus!
             accepted_fcs: list[MinerForecast] = []
-            for fc in fcs:
-                ok_rec, _, _ = self.receipt_store.record_receipt(
-                    challenge=ch_live,
-                    forecast=fc,
-                    received_at_utc=fc.received_at_utc or now_utc,
-                    commit_block=cur_block,
+            if existing_pending is not None:
+                # Idempotent cron re-run: reuse the EXACT persisted challenge (nonce, deadline, challenge_hash)
+                ch_live, existing_receipts = existing_pending
+                existing_uids = {int(r.uid) for r in existing_receipts}
+                accepted_fcs.extend(
+                    self.receipt_store.receipts_to_forecasts(existing_receipts, challenge=ch_live)
                 )
-                if ok_rec:
-                    accepted_fcs.append(fc)
+                # Only query & record receipts for miners not yet committed to this open round
+                new_fcs = self._collect_forecasts(ch_live, allow_remote=True, allow_local=True)
+                for fc in new_fcs:
+                    if int(fc.uid) in existing_uids:
+                        continue
+                    ok_rec, _, _ = self.receipt_store.record_receipt(
+                        challenge=ch_live,
+                        forecast=fc,
+                        received_at_utc=fc.received_at_utc or now_utc,
+                        commit_block=cur_block,
+                    )
+                    if ok_rec:
+                        accepted_fcs.append(fc)
+            else:
+                ch_live = FireChallenge(
+                    round_id=live_rid,
+                    cluster_id=c.cluster_id,
+                    region=c.region,
+                    center_lat=lat0,
+                    center_lon=lon0,
+                    t0_utc=last_pass.dt.isoformat(),
+                    horizon_hours=12.0,
+                    grid_size=GRID_SIZE,
+                    cell_size_km=CELL_SIZE_KM,
+                    fire_grid_t0=g0,
+                    frp_grid_t0=frp0,
+                    elevation_grid=elev_grid,
+                    weather=wx_fwd,
+                    active_pixel_count=len(last_pass.detections),
+                    max_frp=last_pass.max_frp,
+                    location_name=loc_name,
+                    netuid=netuid_val,
+                    validator_hotkey=val_hk,
+                )
+                if not already_settled:
+                    self.receipt_store.register_challenge(ch_live, t0_anchors=t0_anchors, commit_block=cur_block)
+                    fcs = self._collect_forecasts(ch_live, allow_remote=True, allow_local=True)
+                    # B-01 #2: Persist valid pre-outcome receipts FIRST; exclude any post-deadline/rejected
+                    # forecast from BOTH settlement AND published live consensus!
+                    for fc in fcs:
+                        ok_rec, _, _ = self.receipt_store.record_receipt(
+                            challenge=ch_live,
+                            forecast=fc,
+                            received_at_utc=fc.received_at_utc or now_utc,
+                            commit_block=cur_block,
+                        )
+                        if ok_rec:
+                            accepted_fcs.append(fc)
 
             consensus = build_consensus_grid(
                 accepted_fcs,
@@ -699,6 +733,8 @@ class FireSpreadValidator:
             )
 
         # 5. Build Miner Leaderboard across ALL known miners (local + dynamic external metagraph UIDs)
+        # Live avg_skill_vs_static & rounds_scored reflect ONLY rewarded pre_committed rounds;
+        # historical_bootstrap skill is exposed separately as `diagnostic_bootstrap_skill` (§3).
         leaderboard = []
         total_static_brier = sum(static_briers)
         for uid in all_uids:
@@ -711,6 +747,8 @@ class FireSpreadValidator:
                 pooled_skill = 1.0 - (sum(briers) / total_static_brier)
             else:
                 pooled_skill = 0.0
+            b_skills = bootstrap_skill.get(uid, [])
+            diag_boot_skill = round(sum(b_skills) / len(b_skills), 4) if b_skills else None
             m_name, m_fam = self.miner_meta.get(uid, (f"Miner-{uid}", "External Bittensor Miner"))
             leaderboard.append(
                 {
@@ -721,16 +759,17 @@ class FireSpreadValidator:
                     "source": "remote" if uid in self.remote_endpoints else "local",
                     "avg_brier": round(avg_brier, 5),
                     "avg_skill_vs_static": round(pooled_skill, 4),
+                    "diagnostic_bootstrap_skill": diag_boot_skill,
                     "ema_score": round(float(self.ema_scores.get(uid, 0.0)), 5),
                     "normalized_weight": round(float(norm_weights.get(uid, 0.0)), 5),
-                    "rounds_scored": int(self.miner_round_counts.get(uid, len(briers))),
+                    "rounds_scored": int(self.miner_round_counts.get(uid, 0)),
                 }
             )
         leaderboard.sort(key=lambda x: x["normalized_weight"], reverse=True)
 
         non_void = [r for r in verified_rounds if not r.voided]
         return {
-            "generated_at_utc": now_utc.isoformat(),
+            "generated_at_utc": now_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
             "subnet_status": {
                 "name": "FireSpread",
                 "phase_1_region": "Australia (NASA FIRMS NOAA-20 + NOAA-21 VIIRS 375m)",

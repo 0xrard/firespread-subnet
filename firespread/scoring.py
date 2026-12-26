@@ -35,6 +35,9 @@ from firespread.config import (
     CLIMATOLOGY_PRIOR_BINS,
     CLIMATOLOGY_PRIOR_STRENGTH_ROUNDS,
     CLOUD_VOID_THRESHOLD_PCT,
+    CLUSTER_AFF_L1_DECAY_SCALE,
+    CLUSTER_AFF_VCOS_FLOOR,
+    CLUSTER_AFF_VCOS_SPAN,
     CLUSTER_IID_RATIO_CEIL,
     CLUSTER_IID_RATIO_SPAN,
     CLUSTER_IID_SM_L1_SCALE,
@@ -48,7 +51,9 @@ from firespread.config import (
     CLUSTER_PROX_VCOS_SPAN,
     CLUSTER_RESIDUAL_COS_FLOOR,
     CLUSTER_RESIDUAL_COS_SPAN,
+    CLUSTER_SOFT_EXPONENT,
     CONSENSUS_MAX_MINER_WEIGHT,
+    CONSENSUS_NEFF_PRIOR,
     CONSENSUS_P_MAX,
     EMA_ABSENT_DECAY,
     EMA_ALPHA,
@@ -259,18 +264,18 @@ def residual_kernel_similarity(
     v1: np.ndarray | None = None,
     v2: np.ndarray | None = None,
 ) -> float:
-    """Continuous cliff-free 3-channel similarity kernel in [0, 1] over residuals & raw grids (A3).
+    """Continuous cliff-free 4-channel similarity kernel in [0, 1] over residuals & raw grids (A3).
 
-    Combines three smooth, zero-cliff signals:
-    1. Residual-direction match (`s_res`): catches correlated, smooth, and affine clones while
+    Combines four smooth, zero-cliff signals:
+    1. Residual-direction match (`s_res`): catches smooth-noise and correlated clones while
        leaving independent physics/ML models unpenalized when their residuals diverge.
-    2. Tight raw-space proximity (`s_prox`): catches near-baseline clones (`climatology +/- 0.02`)
-       whose residuals are pure noise around climatology.
-    3. Denoised i.i.d.-noise detector (`s_iid`): compares 7-point smoothed L1 against raw L1.
-       Independent cell-level Sybil noise (`uniform(-a, a)` for `a=0.02..0.06` or `sign +/-0.03`)
-       cancels under smoothing (`sm_l1/raw_l1 ~ 0.35-0.55`), whereas genuinely distinct physics/ML
-       models disagree spatially (`sm_l1/raw_l1 ~ 0.71-0.91`), yielding sharp Sybil rejection with
-       low honest false-positive rates.
+    2. Scale/shrink-invariant affine shape match (`s_aff`): catches shrink-to-mean coalitions
+       (`mu + alpha*(base - mu)`) whose raw centered cosine stays near 1.0 even as L1 grows.
+    3. Tight raw-space proximity (`s_prox`): catches near-baseline clones (`climatology +/- 0.02`)
+       and low-amplitude smoothed perturbations whose residuals are noisy.
+    4. Denoised i.i.d.-noise detector (`s_iid`): compares 7-point smoothed L1 against raw L1 to
+       catch i.i.d. pixel noise (`uniform(-a, a)` or `sign +/-0.03`) without flagging spatially
+       distinct physical/ML models.
     """
     raw_a = v1 if v1 is not None else r1
     raw_b = v2 if v2 is not None else r2
@@ -290,6 +295,9 @@ def residual_kernel_similarity(
     s_res = max(0.0, min(1.0, (rcos - CLUSTER_RESIDUAL_COS_FLOOR) / CLUSTER_RESIDUAL_COS_SPAN)) * math.exp(
         -sm_l1 / CLUSTER_L1_DECAY_SCALE
     )
+    s_aff = max(0.0, min(1.0, (vcos - CLUSTER_AFF_VCOS_FLOOR) / CLUSTER_AFF_VCOS_SPAN)) * math.exp(
+        -sm_l1 / CLUSTER_AFF_L1_DECAY_SCALE
+    )
     s_prox = math.exp(-((l1 / CLUSTER_PROX_L1_SCALE) ** 2)) * max(
         0.0, min(1.0, (vcos - CLUSTER_PROX_VCOS_FLOOR) / CLUSTER_PROX_VCOS_SPAN)
     )
@@ -299,7 +307,7 @@ def residual_kernel_similarity(
         * math.exp(-((sm_l1 / CLUSTER_IID_SM_L1_SCALE) ** 2))
         * max(0.0, min(1.0, (sm_vcos - CLUSTER_IID_VCOS_FLOOR) / CLUSTER_IID_VCOS_SPAN))
     )
-    return float(max(0.0, min(1.0, max(s_res, s_prox, s_iid))))
+    return float(max(0.0, min(1.0, max(s_res, s_aff, s_prox, s_iid))))
 
 
 def compute_anti_copy_multipliers(
@@ -313,12 +321,13 @@ def compute_anti_copy_multipliers(
     """Continuous cliff-free anti-Sybil & soft arrival-ordered cluster sharing (A3 + A4).
 
     Properties:
-    - ZERO threshold cliff: partial cluster mass continuously scales `mult = 1 / cluster_mass^2`.
-    - Exact simultaneous clones (`k` copies within `window_ms`) automatically get exact `1 / k^2`.
-    - Noisy clones (`a = 0.02..0.06`), sign-pattern clones, and climatology clones share ~1 miner
-      worth of cluster credit regardless of `k = 4` or `k = 8` (never jumping back to `k`).
-    - NO hard-zero on delayed identical submissions (`> window_ms`): later arrivals receive a
-      smoothly smaller share of cluster credit while originators (`dt < -window_ms`) keep full credit.
+    - ZERO threshold cliff: partial cluster mass continuously scales credit.
+    - Exact simultaneous clones (`l1 <= EXACT_CLONE_L1_THRESHOLD`) and delayed copies (`late_clone_mass >= 0.85`)
+      receive quadratic dilution `1 / cluster_mass^2` (exact `1 / k^2` for `k` simultaneous copies).
+    - Non-exact noisy, smooth-noise, and shrink-to-mean coalitions receive `1 / cluster_mass^1.15`,
+      keeping total coalition multiplier near `~0.85-1.0` from below (avoiding `0.25-0.42` over-penalty
+      and lifting independent honest physics multipliers while ensuring Sybil splitting never pays).
+    - NO hard-zero on delayed identical submissions (`> window_ms`); originators keep full `1.0`.
 
     Returns list of (multiplier, sybil_flag, copycat_flag) aligned with inputs.
     """
@@ -333,6 +342,7 @@ def compute_anti_copy_multipliers(
     ]
 
     kern_mat = [[0.0] * m for _ in range(m)]
+    exact_mat = [[False] * m for _ in range(m)]
     for i in range(m):
         kern_mat[i][i] = 1.0
         for j in range(i + 1, m):
@@ -340,6 +350,7 @@ def compute_anti_copy_multipliers(
             d = float(np.mean(np.abs(roi_vectors[i] - roi_vectors[j])))
             if d <= EXACT_CLONE_L1_THRESHOLD or (s >= max(threshold, EXACT_CLONE_SIM_THRESHOLD) and d <= 0.015):
                 k_val = 1.0
+                exact_mat[i][j] = exact_mat[j][i] = (d <= EXACT_CLONE_L1_THRESHOLD)
             else:
                 k_val = residual_kernel_similarity(residuals[i], residuals[j], roi_vectors[i], roi_vectors[j])
             kern_mat[i][j] = kern_mat[j][i] = k_val
@@ -348,6 +359,7 @@ def compute_anti_copy_multipliers(
     for i in range(m):
         cluster_mass = 1.0
         late_clone_mass = 0.0
+        has_exact_peer = False
 
         for j in range(m):
             if i == j:
@@ -365,10 +377,13 @@ def compute_anti_copy_multipliers(
                 late_clone_mass += k_val
             else:
                 w_arr = 1.0
+                if exact_mat[i][j]:
+                    has_exact_peer = True
             cluster_mass += w_arr * k_val
 
-        mult = float(min(1.0, 1.0 / (cluster_mass ** 2)))
         copycat_flag = late_clone_mass >= 0.85
+        exponent = 2.0 if (has_exact_peer or copycat_flag) else CLUSTER_SOFT_EXPONENT
+        mult = float(min(1.0, 1.0 / (cluster_mass ** exponent)))
         sybil_flag = (not copycat_flag) and (cluster_mass > 1.35)
         results.append((mult, sybil_flag, copycat_flag))
     return results
@@ -467,25 +482,27 @@ def build_consensus_grid(
         return [[0.0 for _ in range(n)] for _ in range(n)]
     w_arr = w_arr / w_sum
 
-    # Non-lifting per-miner cap: cap ONLY cuts down > max_miner_weight; excess anchors to climatology
-    # (NEVER redistributes excess to lift a tiny w=0.01 attacker to 0.50!).
+    # Non-lifting consensus cap (<= 0.35) + effective-miner shrinkage (n_eff / (n_eff + 1.5))
+    # anchored to calibrated 4-bin climatology (consensus-only; reward weights untouched, A5).
+    # Prevents BOTH lone all-ones miners (w=1.0) AND dominant attackers (w_atk >= 0.25) from
+    # flooding 441/441 cells while allowing 3+ honest diverse miners to drive the public map.
     anchor_weight = 0.0
-    if len(valid_grids) >= 2 and 0.0 < max_miner_weight < 1.0:
-        w_capped = np.minimum(w_arr, float(max_miner_weight))
-        excess = max(0.0, 1.0 - float(np.sum(w_capped)))
-        if excess > 1e-12:
-            if base_grid is not None:
-                w_arr = w_capped
-                anchor_weight = excess
-            else:
-                # Without fire_grid_t0, preserve original ratios rather than lifting tiny weights
-                w_arr = w_arr / float(np.sum(w_arr))
-        else:
-            w_arr = w_capped
+    if base_grid is not None:
+        n_eff = 1.0 / max(float(np.sum(w_arr * w_arr)), 1e-9)
+        trust = n_eff / (n_eff + float(CONSENSUS_NEFF_PRIOR))
+        w_capped = np.minimum(w_arr, float(max_miner_weight)) if (0.0 < max_miner_weight < 1.0) else w_arr
+        w_eff = w_capped * trust
+        anchor_weight = max(0.0, 1.0 - float(np.sum(w_eff)))
+        w_arr = w_eff
+    elif len(valid_grids) >= 2 and 0.0 < max_miner_weight < 1.0:
+        w_arr = w_arr / float(np.sum(w_arr))
 
-    if len(valid_grids) >= 3:
-        if anchor_weight > 1e-12 and base_grid is not None:
-            med_stack = np.concatenate([stacked, np.clip(base_grid, 0.0, float(p_max))[None, :, :]], axis=0)
+    base_clipped = np.clip(base_grid, 0.0, float(p_max)) if base_grid is not None else None
+    total_contributors = len(valid_grids) + (1 if (anchor_weight > 1e-12 and base_clipped is not None) else 0)
+
+    if total_contributors >= 3:
+        if anchor_weight > 1e-12 and base_clipped is not None:
+            med_stack = np.concatenate([stacked, base_clipped[None, :, :]], axis=0)
             med_w = np.concatenate([w_arr, np.array([anchor_weight], dtype=np.float64)])
             med_w = med_w / float(np.sum(med_w))
             ensemble = _weighted_median_grid(med_stack, med_w)
@@ -493,10 +510,13 @@ def build_consensus_grid(
             ensemble = _weighted_median_grid(stacked, w_arr / float(np.sum(w_arr)))
     elif len(valid_grids) == 2:
         ensemble = np.tensordot(w_arr, stacked, axes=(0, 0))
-        if anchor_weight > 1e-12 and base_grid is not None:
-            ensemble = ensemble + anchor_weight * np.clip(base_grid, 0.0, float(p_max))
+        if anchor_weight > 1e-12 and base_clipped is not None:
+            ensemble = ensemble + anchor_weight * base_clipped
     else:
-        ensemble = stacked[0]
+        if anchor_weight > 1e-12 and base_clipped is not None:
+            ensemble = float(w_arr[0]) * stacked[0] + anchor_weight * base_clipped
+        else:
+            ensemble = stacked[0]
 
     if fire_grid_t0 is not None and elevation_grid is not None:
         land = compute_land_mask(fire_grid_t0, elevation_grid)
