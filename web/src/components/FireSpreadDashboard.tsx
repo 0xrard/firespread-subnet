@@ -371,6 +371,7 @@ export default function FireSpreadDashboard() {
                 auditReveal={auditReveal}
                 onSelectLive={handleOpenLiveFire}
                 onSelectAudit={handleOpenAuditFire}
+                onDismissSheet={handleCloseSheet}
               />
             </div>
 
@@ -620,19 +621,14 @@ export default function FireSpreadDashboard() {
                     </div>
 
                     {/* Google-Maps-style compact status strip */}
-                    <div className="mt-3 flex items-center justify-between rounded-xl bg-white/5 px-3 py-2 text-[11px] text-zinc-300">
-                      <div className="flex items-center gap-3">
-                        <span className="flex items-center gap-1.5">
-                          <span className="h-2.5 w-2.5 rounded-full border border-yellow-300 bg-red-500/85" />
-                          Active now
-                        </span>
-                        <span className="flex items-center gap-1.5">
-                          <span className="h-2.5 w-2.5 rounded-full border border-dashed border-amber-400 bg-orange-600/50" />
-                          Next 12h spread
-                        </span>
-                      </div>
-                      <span className="text-[10px] text-zinc-400">
-                        {formatUpdatedAgo(selectedLive.t0_utc)}
+                    <div className="mt-3 flex items-center gap-3 rounded-xl bg-white/5 px-3 py-2 text-[11px] text-zinc-300">
+                      <span className="flex items-center gap-1.5">
+                        <span className="h-2.5 w-2.5 rounded-full border border-yellow-300 bg-red-500/85" />
+                        Active now
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="h-2.5 w-2.5 rounded-full border border-dashed border-amber-400 bg-orange-600/50" />
+                        Next 12h spread
                       </span>
                     </div>
 

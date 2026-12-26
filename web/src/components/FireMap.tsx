@@ -18,6 +18,7 @@ interface FireMapProps {
   auditReveal: number; // 0 = AI prediction before, 100 = full actual NASA fire 12h later
   onSelectLive: (item: LiveForecast) => void;
   onSelectAudit: (item: VerifiedRound) => void;
+  onDismissSheet?: () => void;
 }
 
 interface InspectedCell {
@@ -218,11 +219,14 @@ export default function FireMap({
   auditReveal,
   onSelectLive,
   onSelectAudit,
+  onDismissSheet,
 }: FireMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const styleReadyRef = useRef(false);
+  const onDismissSheetRef = useRef(onDismissSheet);
+  onDismissSheetRef.current = onDismissSheet;
   const [inspectedCell, setInspectedCell] = useState<InspectedCell | null>(null);
   const [showAttribution, setShowAttribution] = useState(false);
   const [viewMode, setViewMode] = useState<"fire" | "region" | "australia">("fire");
@@ -577,10 +581,17 @@ export default function FireMap({
         },
       });
 
+      // Auto-dismiss fire bottom sheet whenever user drags or taps the map
+      map.on("dragstart", () => {
+        setShowAttribution(false);
+        onDismissSheetRef.current?.();
+      });
+
       // Tap anywhere on the fire zone to inspect exact coordinates & risk
       const interactiveLayers = ["t0-fill", "t1-truth-fill", "prob-fill"];
       map.on("click", (e) => {
         setShowAttribution(false);
+        onDismissSheetRef.current?.();
         const feats = map.queryRenderedFeatures(e.point, { layers: interactiveLayers });
         if (!feats.length) {
           setInspectedCell(null);
@@ -820,6 +831,7 @@ export default function FireMap({
     const map = mapRef.current;
     if (!map) return;
     setInspectedCell(null);
+    onDismissSheetRef.current?.();
     setViewMode("australia");
     if (styleReadyRef.current && map.getLayer("roads-overlay")) {
       map.setPaintProperty("roads-overlay", "raster-opacity", 0.55);
@@ -845,6 +857,7 @@ export default function FireMap({
     const map = mapRef.current;
     if (!map || !activeItem) return;
     setInspectedCell(null);
+    onDismissSheetRef.current?.();
 
     // If already zoomed out (Nearby Towns or All Australia), fly right back to the active fire contour
     if (viewMode !== "fire") {
