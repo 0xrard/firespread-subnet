@@ -23,6 +23,7 @@ export const metadata: Metadata = {
     "Live 6–12h Australian wildfire spread probabilities produced by competing Bittensor AI miners and verified automatically against NASA FIRMS VIIRS satellite overpasses.",
   icons: {
     icon: "/logo.png",
+    shortcut: "/logo.png",
     apple: "/logo.png",
   },
   openGraph: {
