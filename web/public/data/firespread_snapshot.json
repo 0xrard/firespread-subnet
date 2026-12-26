@@ -10,7 +10,7 @@
     "last_weights_mode": "commit_weights",
     "total_detections_7d": 20034,
     "detections_24h": 2728,
-    "latest_satellite_utc": "2026-12-25T15:39:00+00:00",
+    "latest_satellite_utc": "2026-12-25T15:39:00Z",
     "active_clusters_count": 211,
     "verified_rounds_count": 18,
     "voided_cloud_rounds": 0
@@ -21,8 +21,10 @@
       "hotkey": "5FQxp5a1iNtpthGS5RqWW9LTSaZnMcF9j9RhSVxCoFfovDeB",
       "miner_name": "IsotropicKernel-Base",
       "model_family": "Isotropic Radial Diffusion (No Wind/DEM)",
+      "source": "local",
       "avg_brier": 0.05659,
-      "avg_skill_vs_static": 0.2512,
+      "avg_skill_vs_static": 0.0,
+      "diagnostic_bootstrap_skill": 0.2803,
       "ema_score": 0.16069,
       "normalized_weight": 0.42972,
       "rounds_scored": 18
@@ -32,8 +34,10 @@
       "hotkey": "5CMJ4BpunR3tDeb3RZFZL53EysLveJvWcK6ZouSfoedbkUm6",
       "miner_name": "RothermelWind-CA",
       "model_family": "Rothermel-Inspired Wind & Terrain Advection",
+      "source": "local",
       "avg_brier": 0.05627,
-      "avg_skill_vs_static": 0.2554,
+      "avg_skill_vs_static": 0.0,
+      "diagnostic_bootstrap_skill": 0.2776,
       "ema_score": 0.12458,
       "normalized_weight": 0.33314,
       "rounds_scored": 18
@@ -43,8 +47,10 @@
       "hotkey": "5HgHBHUG3fDmSZoWTvqm5vPhMLieamnZscbP5HSgcb54ko6T",
       "miner_name": "EmberML-WindSlope",
       "model_family": "Calibrated Logistic ML (Wind + 90m DEM + FRP)",
+      "source": "local",
       "avg_brier": 0.05908,
-      "avg_skill_vs_static": 0.2182,
+      "avg_skill_vs_static": 0.0,
+      "diagnostic_bootstrap_skill": 0.128,
       "ema_score": 0.08868,
       "normalized_weight": 0.23714,
       "rounds_scored": 18
@@ -54,8 +60,10 @@
       "hotkey": "5EhBmKFPv5UycpSmUYYLTUzmsKK5N3dFSBScBcate1oQ26iD",
       "miner_name": "LazyStatic-Adversary",
       "model_family": "Adversary: Lazy Static Persistence",
+      "source": "local",
       "avg_brier": 0.08038,
-      "avg_skill_vs_static": -0.0636,
+      "avg_skill_vs_static": 0.0,
+      "diagnostic_bootstrap_skill": -0.0629,
       "ema_score": 0.0,
       "normalized_weight": 0.0,
       "rounds_scored": 18
@@ -81,8 +89,8 @@
           131.51804
         ]
       },
-      "t0_utc": "2026-12-25T15:39:00+00:00",
-      "next_pass_eta_utc": "2026-12-25T21:39:00+00:00",
+      "t0_utc": "2026-12-25T15:39:00Z",
+      "next_pass_eta_utc": "2026-12-25T21:39:00Z",
       "horizon_hours": 12.0,
       "active_pixel_count": 2,
       "total_7d_detections": 975,
@@ -120,7 +128,7 @@
         "steps": [
           {
             "offset_h": 0,
-            "utc_iso": "2026-12-25T18:00:00+00:00",
+            "utc_iso": "2026-12-25T18:00:00Z",
             "temp_c": 19.7,
             "rh_pct": 51.0,
             "wind_speed_kmh": 11.5,
@@ -130,7 +138,7 @@
           },
           {
             "offset_h": 3,
-            "utc_iso": "2026-12-25T21:00:00+00:00",
+            "utc_iso": "2026-12-25T21:00:00Z",
             "temp_c": 23.7,
             "rh_pct": 34.0,
             "wind_speed_kmh": 11.5,
@@ -140,7 +148,7 @@
           },
           {
             "offset_h": 6,
-            "utc_iso": "2026-12-26T00:00:00+00:00",
+            "utc_iso": "2026-12-26T00:00:00Z",
             "temp_c": 32.7,
             "rh_pct": 14.0,
             "wind_speed_kmh": 11.2,
@@ -150,7 +158,7 @@
           },
           {
             "offset_h": 9,
-            "utc_iso": "2026-12-26T03:00:00+00:00",
+            "utc_iso": "2026-12-26T03:00:00Z",
             "temp_c": 36.3,
             "rh_pct": 11.0,
             "wind_speed_kmh": 4.4,
@@ -160,7 +168,7 @@
           },
           {
             "offset_h": 12,
-            "utc_iso": "2026-12-26T06:00:00+00:00",
+            "utc_iso": "2026-12-26T06:00:00Z",
             "temp_c": 37.7,
             "rh_pct": 10.0,
             "wind_speed_kmh": 11.1,
@@ -170,7 +178,7 @@
           },
           {
             "offset_h": 15,
-            "utc_iso": "2026-12-26T09:00:00+00:00",
+            "utc_iso": "2026-12-26T09:00:00Z",
             "temp_c": 34.5,
             "rh_pct": 12.0,
             "wind_speed_kmh": 14.4,
@@ -180,7 +188,7 @@
           },
           {
             "offset_h": 18,
-            "utc_iso": "2026-12-26T12:00:00+00:00",
+            "utc_iso": "2026-12-26T12:00:00Z",
             "temp_c": 29.0,
             "rh_pct": 22.0,
             "wind_speed_kmh": 22.4,
@@ -190,7 +198,7 @@
           },
           {
             "offset_h": 21,
-            "utc_iso": "2026-12-26T15:00:00+00:00",
+            "utc_iso": "2026-12-26T15:00:00Z",
             "temp_c": 24.7,
             "rh_pct": 29.0,
             "wind_speed_kmh": 13.3,
@@ -3156,8 +3164,8 @@
           131.379
         ]
       },
-      "t0_utc": "2026-12-25T15:39:00+00:00",
-      "next_pass_eta_utc": "2026-12-25T21:39:00+00:00",
+      "t0_utc": "2026-12-25T15:39:00Z",
+      "next_pass_eta_utc": "2026-12-25T21:39:00Z",
       "horizon_hours": 12.0,
       "active_pixel_count": 2,
       "total_7d_detections": 925,
@@ -3195,7 +3203,7 @@
         "steps": [
           {
             "offset_h": 0,
-            "utc_iso": "2026-12-25T18:00:00+00:00",
+            "utc_iso": "2026-12-25T18:00:00Z",
             "temp_c": 19.9,
             "rh_pct": 51.0,
             "wind_speed_kmh": 11.7,
@@ -3205,7 +3213,7 @@
           },
           {
             "offset_h": 3,
-            "utc_iso": "2026-12-25T21:00:00+00:00",
+            "utc_iso": "2026-12-25T21:00:00Z",
             "temp_c": 23.7,
             "rh_pct": 34.0,
             "wind_speed_kmh": 12.8,
@@ -3215,7 +3223,7 @@
           },
           {
             "offset_h": 6,
-            "utc_iso": "2026-12-26T00:00:00+00:00",
+            "utc_iso": "2026-12-26T00:00:00Z",
             "temp_c": 32.5,
             "rh_pct": 14.0,
             "wind_speed_kmh": 12.5,
@@ -3225,7 +3233,7 @@
           },
           {
             "offset_h": 9,
-            "utc_iso": "2026-12-26T03:00:00+00:00",
+            "utc_iso": "2026-12-26T03:00:00Z",
             "temp_c": 36.1,
             "rh_pct": 11.0,
             "wind_speed_kmh": 2.9,
@@ -3235,7 +3243,7 @@
           },
           {
             "offset_h": 12,
-            "utc_iso": "2026-12-26T06:00:00+00:00",
+            "utc_iso": "2026-12-26T06:00:00Z",
             "temp_c": 37.5,
             "rh_pct": 10.0,
             "wind_speed_kmh": 12.7,
@@ -3245,7 +3253,7 @@
           },
           {
             "offset_h": 15,
-            "utc_iso": "2026-12-26T09:00:00+00:00",
+            "utc_iso": "2026-12-26T09:00:00Z",
             "temp_c": 34.4,
             "rh_pct": 12.0,
             "wind_speed_kmh": 12.4,
@@ -3255,7 +3263,7 @@
           },
           {
             "offset_h": 18,
-            "utc_iso": "2026-12-26T12:00:00+00:00",
+            "utc_iso": "2026-12-26T12:00:00Z",
             "temp_c": 28.7,
             "rh_pct": 23.0,
             "wind_speed_kmh": 24.0,
@@ -3265,7 +3273,7 @@
           },
           {
             "offset_h": 21,
-            "utc_iso": "2026-12-26T15:00:00+00:00",
+            "utc_iso": "2026-12-26T15:00:00Z",
             "temp_c": 24.9,
             "rh_pct": 29.0,
             "wind_speed_kmh": 13.7,
@@ -6247,8 +6255,8 @@
           131.38054
         ]
       },
-      "t0_utc": "2026-12-25T15:39:00+00:00",
-      "next_pass_eta_utc": "2026-12-25T21:39:00+00:00",
+      "t0_utc": "2026-12-25T15:39:00Z",
+      "next_pass_eta_utc": "2026-12-25T21:39:00Z",
       "horizon_hours": 12.0,
       "active_pixel_count": 8,
       "total_7d_detections": 190,
@@ -6286,7 +6294,7 @@
         "steps": [
           {
             "offset_h": 0,
-            "utc_iso": "2026-12-25T18:00:00+00:00",
+            "utc_iso": "2026-12-25T18:00:00Z",
             "temp_c": 20.1,
             "rh_pct": 45.0,
             "wind_speed_kmh": 12.9,
@@ -6296,7 +6304,7 @@
           },
           {
             "offset_h": 3,
-            "utc_iso": "2026-12-25T21:00:00+00:00",
+            "utc_iso": "2026-12-25T21:00:00Z",
             "temp_c": 23.9,
             "rh_pct": 28.0,
             "wind_speed_kmh": 11.5,
@@ -6306,7 +6314,7 @@
           },
           {
             "offset_h": 6,
-            "utc_iso": "2026-12-26T00:00:00+00:00",
+            "utc_iso": "2026-12-26T00:00:00Z",
             "temp_c": 32.2,
             "rh_pct": 14.0,
             "wind_speed_kmh": 12.1,
@@ -6316,7 +6324,7 @@
           },
           {
             "offset_h": 9,
-            "utc_iso": "2026-12-26T03:00:00+00:00",
+            "utc_iso": "2026-12-26T03:00:00Z",
             "temp_c": 35.3,
             "rh_pct": 12.0,
             "wind_speed_kmh": 0.6,
@@ -6326,7 +6334,7 @@
           },
           {
             "offset_h": 12,
-            "utc_iso": "2026-12-26T06:00:00+00:00",
+            "utc_iso": "2026-12-26T06:00:00Z",
             "temp_c": 37.1,
             "rh_pct": 10.0,
             "wind_speed_kmh": 6.0,
@@ -6336,7 +6344,7 @@
           },
           {
             "offset_h": 15,
-            "utc_iso": "2026-12-26T09:00:00+00:00",
+            "utc_iso": "2026-12-26T09:00:00Z",
             "temp_c": 35.1,
             "rh_pct": 11.0,
             "wind_speed_kmh": 18.4,
@@ -6346,7 +6354,7 @@
           },
           {
             "offset_h": 18,
-            "utc_iso": "2026-12-26T12:00:00+00:00",
+            "utc_iso": "2026-12-26T12:00:00Z",
             "temp_c": 29.6,
             "rh_pct": 21.0,
             "wind_speed_kmh": 22.4,
@@ -6356,7 +6364,7 @@
           },
           {
             "offset_h": 21,
-            "utc_iso": "2026-12-26T15:00:00+00:00",
+            "utc_iso": "2026-12-26T15:00:00Z",
             "temp_c": 25.4,
             "rh_pct": 28.0,
             "wind_speed_kmh": 15.4,
@@ -9346,8 +9354,8 @@
           131.60599
         ]
       },
-      "t0_utc": "2026-12-25T15:39:00+00:00",
-      "next_pass_eta_utc": "2026-12-25T21:39:00+00:00",
+      "t0_utc": "2026-12-25T15:39:00Z",
+      "next_pass_eta_utc": "2026-12-25T21:39:00Z",
       "horizon_hours": 12.0,
       "active_pixel_count": 13,
       "total_7d_detections": 49,
@@ -9385,7 +9393,7 @@
         "steps": [
           {
             "offset_h": 0,
-            "utc_iso": "2026-12-25T18:00:00+00:00",
+            "utc_iso": "2026-12-25T18:00:00Z",
             "temp_c": 19.7,
             "rh_pct": 51.0,
             "wind_speed_kmh": 11.5,
@@ -9395,7 +9403,7 @@
           },
           {
             "offset_h": 3,
-            "utc_iso": "2026-12-25T21:00:00+00:00",
+            "utc_iso": "2026-12-25T21:00:00Z",
             "temp_c": 23.7,
             "rh_pct": 34.0,
             "wind_speed_kmh": 11.5,
@@ -9405,7 +9413,7 @@
           },
           {
             "offset_h": 6,
-            "utc_iso": "2026-12-26T00:00:00+00:00",
+            "utc_iso": "2026-12-26T00:00:00Z",
             "temp_c": 32.7,
             "rh_pct": 14.0,
             "wind_speed_kmh": 11.2,
@@ -9415,7 +9423,7 @@
           },
           {
             "offset_h": 9,
-            "utc_iso": "2026-12-26T03:00:00+00:00",
+            "utc_iso": "2026-12-26T03:00:00Z",
             "temp_c": 36.3,
             "rh_pct": 11.0,
             "wind_speed_kmh": 4.4,
@@ -9425,7 +9433,7 @@
           },
           {
             "offset_h": 12,
-            "utc_iso": "2026-12-26T06:00:00+00:00",
+            "utc_iso": "2026-12-26T06:00:00Z",
             "temp_c": 37.7,
             "rh_pct": 10.0,
             "wind_speed_kmh": 11.1,
@@ -9435,7 +9443,7 @@
           },
           {
             "offset_h": 15,
-            "utc_iso": "2026-12-26T09:00:00+00:00",
+            "utc_iso": "2026-12-26T09:00:00Z",
             "temp_c": 34.5,
             "rh_pct": 12.0,
             "wind_speed_kmh": 14.4,
@@ -9445,7 +9453,7 @@
           },
           {
             "offset_h": 18,
-            "utc_iso": "2026-12-26T12:00:00+00:00",
+            "utc_iso": "2026-12-26T12:00:00Z",
             "temp_c": 29.0,
             "rh_pct": 22.0,
             "wind_speed_kmh": 22.4,
@@ -9455,7 +9463,7 @@
           },
           {
             "offset_h": 21,
-            "utc_iso": "2026-12-26T15:00:00+00:00",
+            "utc_iso": "2026-12-26T15:00:00Z",
             "temp_c": 24.7,
             "rh_pct": 29.0,
             "wind_speed_kmh": 13.3,
@@ -12421,8 +12429,8 @@
           131.44693
         ]
       },
-      "t0_utc": "2026-12-25T15:39:00+00:00",
-      "next_pass_eta_utc": "2026-12-25T21:39:00+00:00",
+      "t0_utc": "2026-12-25T15:39:00Z",
+      "next_pass_eta_utc": "2026-12-25T21:39:00Z",
       "horizon_hours": 12.0,
       "active_pixel_count": 3,
       "total_7d_detections": 59,
@@ -12460,7 +12468,7 @@
         "steps": [
           {
             "offset_h": 0,
-            "utc_iso": "2026-12-25T18:00:00+00:00",
+            "utc_iso": "2026-12-25T18:00:00Z",
             "temp_c": 19.7,
             "rh_pct": 51.0,
             "wind_speed_kmh": 11.5,
@@ -12470,7 +12478,7 @@
           },
           {
             "offset_h": 3,
-            "utc_iso": "2026-12-25T21:00:00+00:00",
+            "utc_iso": "2026-12-25T21:00:00Z",
             "temp_c": 23.7,
             "rh_pct": 34.0,
             "wind_speed_kmh": 11.5,
@@ -12480,7 +12488,7 @@
           },
           {
             "offset_h": 6,
-            "utc_iso": "2026-12-26T00:00:00+00:00",
+            "utc_iso": "2026-12-26T00:00:00Z",
             "temp_c": 32.7,
             "rh_pct": 14.0,
             "wind_speed_kmh": 11.2,
@@ -12490,7 +12498,7 @@
           },
           {
             "offset_h": 9,
-            "utc_iso": "2026-12-26T03:00:00+00:00",
+            "utc_iso": "2026-12-26T03:00:00Z",
             "temp_c": 36.3,
             "rh_pct": 11.0,
             "wind_speed_kmh": 4.4,
@@ -12500,7 +12508,7 @@
           },
           {
             "offset_h": 12,
-            "utc_iso": "2026-12-26T06:00:00+00:00",
+            "utc_iso": "2026-12-26T06:00:00Z",
             "temp_c": 37.7,
             "rh_pct": 10.0,
             "wind_speed_kmh": 11.1,
@@ -12510,7 +12518,7 @@
           },
           {
             "offset_h": 15,
-            "utc_iso": "2026-12-26T09:00:00+00:00",
+            "utc_iso": "2026-12-26T09:00:00Z",
             "temp_c": 34.5,
             "rh_pct": 12.0,
             "wind_speed_kmh": 14.4,
@@ -12520,7 +12528,7 @@
           },
           {
             "offset_h": 18,
-            "utc_iso": "2026-12-26T12:00:00+00:00",
+            "utc_iso": "2026-12-26T12:00:00Z",
             "temp_c": 29.0,
             "rh_pct": 22.0,
             "wind_speed_kmh": 22.4,
@@ -12530,7 +12538,7 @@
           },
           {
             "offset_h": 21,
-            "utc_iso": "2026-12-26T15:00:00+00:00",
+            "utc_iso": "2026-12-26T15:00:00Z",
             "temp_c": 24.7,
             "rh_pct": 29.0,
             "wind_speed_kmh": 13.3,
@@ -15496,8 +15504,8 @@
           144.72624
         ]
       },
-      "t0_utc": "2026-12-25T14:58:00+00:00",
-      "next_pass_eta_utc": "2026-12-25T20:58:00+00:00",
+      "t0_utc": "2026-12-25T14:58:00Z",
+      "next_pass_eta_utc": "2026-12-25T20:58:00Z",
       "horizon_hours": 12.0,
       "active_pixel_count": 2,
       "total_7d_detections": 13,
@@ -18562,8 +18570,8 @@
           143.77451
         ]
       },
-      "t0_utc": "2026-12-25T14:52:00+00:00",
-      "next_pass_eta_utc": "2026-12-25T20:52:00+00:00",
+      "t0_utc": "2026-12-25T14:52:00Z",
+      "next_pass_eta_utc": "2026-12-25T20:52:00Z",
       "horizon_hours": 12.0,
       "active_pixel_count": 60,
       "total_7d_detections": 476,
@@ -18601,7 +18609,7 @@
         "steps": [
           {
             "offset_h": 0,
-            "utc_iso": "2026-12-25T18:00:00+00:00",
+            "utc_iso": "2026-12-25T18:00:00Z",
             "temp_c": 21.1,
             "rh_pct": 28.0,
             "wind_speed_kmh": 11.5,
@@ -18611,7 +18619,7 @@
           },
           {
             "offset_h": 3,
-            "utc_iso": "2026-12-25T21:00:00+00:00",
+            "utc_iso": "2026-12-25T21:00:00Z",
             "temp_c": 24.7,
             "rh_pct": 25.0,
             "wind_speed_kmh": 14.8,
@@ -18621,7 +18629,7 @@
           },
           {
             "offset_h": 6,
-            "utc_iso": "2026-12-26T00:00:00+00:00",
+            "utc_iso": "2026-12-26T00:00:00Z",
             "temp_c": 31.2,
             "rh_pct": 18.0,
             "wind_speed_kmh": 15.8,
@@ -18631,7 +18639,7 @@
           },
           {
             "offset_h": 9,
-            "utc_iso": "2026-12-26T03:00:00+00:00",
+            "utc_iso": "2026-12-26T03:00:00Z",
             "temp_c": 34.5,
             "rh_pct": 14.0,
             "wind_speed_kmh": 13.1,
@@ -18641,7 +18649,7 @@
           },
           {
             "offset_h": 12,
-            "utc_iso": "2026-12-26T06:00:00+00:00",
+            "utc_iso": "2026-12-26T06:00:00Z",
             "temp_c": 35.1,
             "rh_pct": 12.0,
             "wind_speed_kmh": 16.3,
@@ -18651,7 +18659,7 @@
           },
           {
             "offset_h": 15,
-            "utc_iso": "2026-12-26T09:00:00+00:00",
+            "utc_iso": "2026-12-26T09:00:00Z",
             "temp_c": 32.5,
             "rh_pct": 14.0,
             "wind_speed_kmh": 16.4,
@@ -18661,7 +18669,7 @@
           },
           {
             "offset_h": 18,
-            "utc_iso": "2026-12-26T12:00:00+00:00",
+            "utc_iso": "2026-12-26T12:00:00Z",
             "temp_c": 28.8,
             "rh_pct": 18.0,
             "wind_speed_kmh": 13.2,
@@ -18671,7 +18679,7 @@
           },
           {
             "offset_h": 21,
-            "utc_iso": "2026-12-26T15:00:00+00:00",
+            "utc_iso": "2026-12-26T15:00:00Z",
             "temp_c": 25.6,
             "rh_pct": 25.0,
             "wind_speed_kmh": 10.3,
@@ -21657,8 +21665,8 @@
           143.83426
         ]
       },
-      "t0_utc": "2026-12-25T14:52:00+00:00",
-      "next_pass_eta_utc": "2026-12-25T20:52:00+00:00",
+      "t0_utc": "2026-12-25T14:52:00Z",
+      "next_pass_eta_utc": "2026-12-25T20:52:00Z",
       "horizon_hours": 12.0,
       "active_pixel_count": 11,
       "total_7d_detections": 114,
@@ -21696,7 +21704,7 @@
         "steps": [
           {
             "offset_h": 0,
-            "utc_iso": "2026-12-25T18:00:00+00:00",
+            "utc_iso": "2026-12-25T18:00:00Z",
             "temp_c": 21.1,
             "rh_pct": 28.0,
             "wind_speed_kmh": 11.5,
@@ -21706,7 +21714,7 @@
           },
           {
             "offset_h": 3,
-            "utc_iso": "2026-12-25T21:00:00+00:00",
+            "utc_iso": "2026-12-25T21:00:00Z",
             "temp_c": 24.7,
             "rh_pct": 25.0,
             "wind_speed_kmh": 14.8,
@@ -21716,7 +21724,7 @@
           },
           {
             "offset_h": 6,
-            "utc_iso": "2026-12-26T00:00:00+00:00",
+            "utc_iso": "2026-12-26T00:00:00Z",
             "temp_c": 31.2,
             "rh_pct": 18.0,
             "wind_speed_kmh": 15.8,
@@ -21726,7 +21734,7 @@
           },
           {
             "offset_h": 9,
-            "utc_iso": "2026-12-26T03:00:00+00:00",
+            "utc_iso": "2026-12-26T03:00:00Z",
             "temp_c": 34.5,
             "rh_pct": 14.0,
             "wind_speed_kmh": 13.1,
@@ -21736,7 +21744,7 @@
           },
           {
             "offset_h": 12,
-            "utc_iso": "2026-12-26T06:00:00+00:00",
+            "utc_iso": "2026-12-26T06:00:00Z",
             "temp_c": 35.1,
             "rh_pct": 12.0,
             "wind_speed_kmh": 16.3,
@@ -21746,7 +21754,7 @@
           },
           {
             "offset_h": 15,
-            "utc_iso": "2026-12-26T09:00:00+00:00",
+            "utc_iso": "2026-12-26T09:00:00Z",
             "temp_c": 32.5,
             "rh_pct": 14.0,
             "wind_speed_kmh": 16.4,
@@ -21756,7 +21764,7 @@
           },
           {
             "offset_h": 18,
-            "utc_iso": "2026-12-26T12:00:00+00:00",
+            "utc_iso": "2026-12-26T12:00:00Z",
             "temp_c": 28.8,
             "rh_pct": 18.0,
             "wind_speed_kmh": 13.2,
@@ -21766,7 +21774,7 @@
           },
           {
             "offset_h": 21,
-            "utc_iso": "2026-12-26T15:00:00+00:00",
+            "utc_iso": "2026-12-26T15:00:00Z",
             "temp_c": 25.6,
             "rh_pct": 25.0,
             "wind_speed_kmh": 10.3,
@@ -24726,8 +24734,8 @@
       "location_name": "Forsayth (59 km SE of Georgetown, QLD)",
       "center_lat": -18.79744,
       "center_lon": 143.81922,
-      "t0_utc": "2026-12-25T04:25:00+00:00",
-      "t1_utc": "2026-12-25T14:52:00+00:00",
+      "t0_utc": "2026-12-25T04:25:00Z",
+      "t1_utc": "2026-12-25T14:52:00Z",
       "horizon_hours": 10.45,
       "voided": false,
       "void_reason": null,
@@ -26223,7 +26231,8 @@
           "ema_score": 0.16069,
           "normalized_weight": 0.42972,
           "latency_ms": 2.1,
-          "commitment_hash": "7de5138e564610e205d92728afd7e6fc7304be02c8a969c6746eaf48eaa82c51"
+          "commitment_hash": "7de5138e564610e205d92728afd7e6fc7304be02c8a969c6746eaf48eaa82c51",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -26242,7 +26251,8 @@
           "ema_score": 0.12458,
           "normalized_weight": 0.33314,
           "latency_ms": 2.39,
-          "commitment_hash": "8c89c7834274107e9e37d33ec7d99a6fd6f5717eb14d947ee429e580a0f86ac9"
+          "commitment_hash": "8c89c7834274107e9e37d33ec7d99a6fd6f5717eb14d947ee429e580a0f86ac9",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -26261,7 +26271,8 @@
           "ema_score": 0.08868,
           "normalized_weight": 0.23714,
           "latency_ms": 3.11,
-          "commitment_hash": "ec87b98f8717d33e6926bddd551217aa5b5fe550fd592bcab35f80247f66f763"
+          "commitment_hash": "ec87b98f8717d33e6926bddd551217aa5b5fe550fd592bcab35f80247f66f763",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -26280,7 +26291,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.06,
-          "commitment_hash": "840f22c77a8931f71e41c61fa9ad389c1e7b9a61e3ff524badd82405ca061cf4"
+          "commitment_hash": "840f22c77a8931f71e41c61fa9ad389c1e7b9a61e3ff524badd82405ca061cf4",
+          "source": "local"
         }
       ],
       "commit_block": 8735729,
@@ -26291,7 +26303,8 @@
           -18.79834,
           143.8222
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-SOU-187_823-202612250423",
@@ -26300,8 +26313,8 @@
       "location_name": "319 km W of Coober Pedy, SA",
       "center_lat": -29.86183,
       "center_lon": 131.60619,
-      "t0_utc": "2026-12-25T04:23:00+00:00",
-      "t1_utc": "2026-12-25T15:39:00+00:00",
+      "t0_utc": "2026-12-25T04:23:00Z",
+      "t1_utc": "2026-12-25T15:39:00Z",
       "horizon_hours": 11.27,
       "voided": false,
       "void_reason": null,
@@ -27797,7 +27810,8 @@
           "ema_score": 0.21425,
           "normalized_weight": 0.42972,
           "latency_ms": 3.64,
-          "commitment_hash": "b5b73b9bd67e7696fcb52bc2ead2e3fdde6995a1a54a90a96984d152cb6c1fe0"
+          "commitment_hash": "b5b73b9bd67e7696fcb52bc2ead2e3fdde6995a1a54a90a96984d152cb6c1fe0",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -27816,7 +27830,8 @@
           "ema_score": 0.1661,
           "normalized_weight": 0.33314,
           "latency_ms": 3.83,
-          "commitment_hash": "a374e3c05761b4ebd9cdb5dbffb3474c8e6063bc1fb1a4b5a749daab18f7c075"
+          "commitment_hash": "a374e3c05761b4ebd9cdb5dbffb3474c8e6063bc1fb1a4b5a749daab18f7c075",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -27835,7 +27850,8 @@
           "ema_score": 0.11824,
           "normalized_weight": 0.23714,
           "latency_ms": 4.92,
-          "commitment_hash": "b501f988325ae1cc8e93eef71aa244d968fa4d185769e368568e6a4cef062783"
+          "commitment_hash": "b501f988325ae1cc8e93eef71aa244d968fa4d185769e368568e6a4cef062783",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -27854,7 +27870,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "8325d312cca4d59d4585ab00384358e303ce3a8882ade20b63ae521ecbada32d"
+          "commitment_hash": "8325d312cca4d59d4585ab00384358e303ce3a8882ade20b63ae521ecbada32d",
+          "source": "local"
         }
       ],
       "commit_block": 8735719,
@@ -27881,7 +27898,8 @@
           -29.85098,
           131.61263
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-SOU-186_821-202612250423",
@@ -27890,8 +27908,8 @@
       "location_name": "319 km NE of Eucla, SA",
       "center_lat": -29.80218,
       "center_lon": 131.40546,
-      "t0_utc": "2026-12-25T04:23:00+00:00",
-      "t1_utc": "2026-12-25T15:39:00+00:00",
+      "t0_utc": "2026-12-25T04:23:00Z",
+      "t1_utc": "2026-12-25T15:39:00Z",
       "horizon_hours": 11.27,
       "voided": false,
       "void_reason": null,
@@ -29387,7 +29405,8 @@
           "ema_score": 0.28567,
           "normalized_weight": 0.42972,
           "latency_ms": 8.2,
-          "commitment_hash": "cf8a55bf4e5fb4487c7b58ad3f7bb2f3ba6364495790c7731af1b461ad06da46"
+          "commitment_hash": "cf8a55bf4e5fb4487c7b58ad3f7bb2f3ba6364495790c7731af1b461ad06da46",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -29406,7 +29425,8 @@
           "ema_score": 0.22147,
           "normalized_weight": 0.33314,
           "latency_ms": 8.52,
-          "commitment_hash": "55388af3417c35a03a6de6f8536a5254c662b64682b9c678776bdfc255e97f27"
+          "commitment_hash": "55388af3417c35a03a6de6f8536a5254c662b64682b9c678776bdfc255e97f27",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -29425,7 +29445,8 @@
           "ema_score": 0.15765,
           "normalized_weight": 0.23714,
           "latency_ms": 9.44,
-          "commitment_hash": "34ee43d79efe870018257d3e31108d3c5a824e82b979d4be7257cf1a0f463e83"
+          "commitment_hash": "34ee43d79efe870018257d3e31108d3c5a824e82b979d4be7257cf1a0f463e83",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -29444,7 +29465,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "70dc7c28e0e8d663102ae1bdece3dee38093c57500f9baa34f025e7f6d853f31"
+          "commitment_hash": "70dc7c28e0e8d663102ae1bdece3dee38093c57500f9baa34f025e7f6d853f31",
+          "source": "local"
         }
       ],
       "commit_block": 8735719,
@@ -29527,7 +29549,8 @@
           -29.78671,
           131.39883
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-QUE-113_899-202612250342",
@@ -29536,8 +29559,8 @@
       "location_name": "Talaroo (38 km NE of Georgetown, QLD)",
       "center_lat": -18.0812,
       "center_lon": 143.79838,
-      "t0_utc": "2026-12-25T03:42:00+00:00",
-      "t1_utc": "2026-12-25T14:52:00+00:00",
+      "t0_utc": "2026-12-25T03:42:00Z",
+      "t1_utc": "2026-12-25T14:52:00Z",
       "horizon_hours": 11.17,
       "voided": false,
       "void_reason": null,
@@ -31033,7 +31056,8 @@
           "ema_score": 0.19022,
           "normalized_weight": 0.42313,
           "latency_ms": 3.75,
-          "commitment_hash": "025b5ad4965ef06ea9bfaceac7f562a59cf53eeac8036eb67862bbf5d3f9da4a"
+          "commitment_hash": "025b5ad4965ef06ea9bfaceac7f562a59cf53eeac8036eb67862bbf5d3f9da4a",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -31052,7 +31076,8 @@
           "ema_score": 0.14939,
           "normalized_weight": 0.33231,
           "latency_ms": 3.94,
-          "commitment_hash": "6709fd270b7840531627315ccfd99721cade34bf36baba5c9a4b9129cda01282"
+          "commitment_hash": "6709fd270b7840531627315ccfd99721cade34bf36baba5c9a4b9129cda01282",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -31071,7 +31096,8 @@
           "ema_score": 0.10995,
           "normalized_weight": 0.24457,
           "latency_ms": 4.94,
-          "commitment_hash": "baec069efd178ed536efd37bfff70a9a6433def53702fccd902b026386150118"
+          "commitment_hash": "baec069efd178ed536efd37bfff70a9a6433def53702fccd902b026386150118",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -31090,7 +31116,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "130fe14bf83fa2e43b7f9d22ad21ad52f9a889c3ad621e055947aaf9a5a34031"
+          "commitment_hash": "130fe14bf83fa2e43b7f9d22ad21ad52f9a889c3ad621e055947aaf9a5a34031",
+          "source": "local"
         }
       ],
       "commit_block": 8735514,
@@ -31121,7 +31148,8 @@
           -18.08032,
           143.83096
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-QUE-118_898-202612250342",
@@ -31130,8 +31158,8 @@
       "location_name": "Forsayth (69 km S of Georgetown, QLD)",
       "center_lat": -18.90583,
       "center_lon": 143.64506,
-      "t0_utc": "2026-12-25T03:42:00+00:00",
-      "t1_utc": "2026-12-25T14:52:00+00:00",
+      "t0_utc": "2026-12-25T03:42:00Z",
+      "t1_utc": "2026-12-25T14:52:00Z",
       "horizon_hours": 11.17,
       "voided": false,
       "void_reason": null,
@@ -32627,7 +32655,8 @@
           "ema_score": 0.18526,
           "normalized_weight": 0.43124,
           "latency_ms": 10.86,
-          "commitment_hash": "f58900e5ff981aa468bf8289a7bf5e26d679b3607cd0be9febd1c90bc03942ac"
+          "commitment_hash": "f58900e5ff981aa468bf8289a7bf5e26d679b3607cd0be9febd1c90bc03942ac",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -32646,7 +32675,8 @@
           "ema_score": 0.13415,
           "normalized_weight": 0.31227,
           "latency_ms": 11.38,
-          "commitment_hash": "0cb84d761a1eb9f6b629b12ced221f1dff290161bf8fdb42c37fc605249190ba"
+          "commitment_hash": "0cb84d761a1eb9f6b629b12ced221f1dff290161bf8fdb42c37fc605249190ba",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -32665,7 +32695,8 @@
           "ema_score": 0.11018,
           "normalized_weight": 0.25649,
           "latency_ms": 12.93,
-          "commitment_hash": "2fbbc7530f32eceb77a443aae71042c168141ebd426bce05cca0430c07078037"
+          "commitment_hash": "2fbbc7530f32eceb77a443aae71042c168141ebd426bce05cca0430c07078037",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -32684,7 +32715,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "325d75cd1df24772ea91f33c37c5577d726dbb31fbebdcbc2fdfc02761a1cee4"
+          "commitment_hash": "325d75cd1df24772ea91f33c37c5577d726dbb31fbebdcbc2fdfc02761a1cee4",
+          "source": "local"
         }
       ],
       "commit_block": 8735514,
@@ -32791,7 +32823,8 @@
           -18.88198,
           143.63655
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-QUE-118_899-202612250342",
@@ -32800,8 +32833,8 @@
       "location_name": "Forsayth (75 km SE of Georgetown, QLD)",
       "center_lat": -18.82047,
       "center_lon": 143.82359,
-      "t0_utc": "2026-12-25T03:42:00+00:00",
-      "t1_utc": "2026-12-25T14:52:00+00:00",
+      "t0_utc": "2026-12-25T03:42:00Z",
+      "t1_utc": "2026-12-25T14:52:00Z",
       "horizon_hours": 11.17,
       "voided": false,
       "void_reason": null,
@@ -34297,7 +34330,8 @@
           "ema_score": 0.17187,
           "normalized_weight": 0.4247,
           "latency_ms": 4.88,
-          "commitment_hash": "e21ef0b5114c207fa7726913fb82b5aa9071730baa3a611fd178b0019986ee88"
+          "commitment_hash": "e21ef0b5114c207fa7726913fb82b5aa9071730baa3a611fd178b0019986ee88",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -34316,7 +34350,8 @@
           "ema_score": 0.14259,
           "normalized_weight": 0.35235,
           "latency_ms": 4.56,
-          "commitment_hash": "0cb5766cc7206d670bed3701898190529ff8876bf24f183907edfe01416d1bfd"
+          "commitment_hash": "0cb5766cc7206d670bed3701898190529ff8876bf24f183907edfe01416d1bfd",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -34335,7 +34370,8 @@
           "ema_score": 0.09023,
           "normalized_weight": 0.22296,
           "latency_ms": 5.6,
-          "commitment_hash": "091c35cf1a2f9eadc7746d8223321a555552d55d819544a26d186c3866ca992d"
+          "commitment_hash": "091c35cf1a2f9eadc7746d8223321a555552d55d819544a26d186c3866ca992d",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -34354,7 +34390,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "4f192e07de627bec3af0561d62e3412cbc2113c7692b1c1a111de1066de23d12"
+          "commitment_hash": "4f192e07de627bec3af0561d62e3412cbc2113c7692b1c1a111de1066de23d12",
+          "source": "local"
         }
       ],
       "commit_block": 8735514,
@@ -34393,7 +34430,8 @@
           -18.80253,
           143.823
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-SOU-186_821-202612241558",
@@ -34402,8 +34440,8 @@
       "location_name": "319 km NE of Eucla, SA",
       "center_lat": -29.80624,
       "center_lon": 131.41166,
-      "t0_utc": "2026-12-24T15:58:00+00:00",
-      "t1_utc": "2026-12-25T04:23:00+00:00",
+      "t0_utc": "2026-12-24T15:58:00Z",
+      "t1_utc": "2026-12-25T04:23:00Z",
       "horizon_hours": 12.42,
       "voided": false,
       "void_reason": null,
@@ -35899,7 +35937,8 @@
           "ema_score": 0.22916,
           "normalized_weight": 0.4247,
           "latency_ms": 8.58,
-          "commitment_hash": "a43ab567e51ffc34dbacd72015ec9739110fbda11e773fa4b36566557874018b"
+          "commitment_hash": "a43ab567e51ffc34dbacd72015ec9739110fbda11e773fa4b36566557874018b",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -35918,7 +35957,8 @@
           "ema_score": 0.19012,
           "normalized_weight": 0.35235,
           "latency_ms": 8.94,
-          "commitment_hash": "df028a2522a1eac4b34cec57d60645da2a4b82ecfda9e5319ba3fc77d9318521"
+          "commitment_hash": "df028a2522a1eac4b34cec57d60645da2a4b82ecfda9e5319ba3fc77d9318521",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -35937,7 +35977,8 @@
           "ema_score": 0.1203,
           "normalized_weight": 0.22296,
           "latency_ms": 10.01,
-          "commitment_hash": "b9b5b5c27b252a274c2c669ac33bb932b26b3f117301710f2854be92d5c30e66"
+          "commitment_hash": "b9b5b5c27b252a274c2c669ac33bb932b26b3f117301710f2854be92d5c30e66",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -35956,7 +35997,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "ba55049f4aa95b0911f3083d40ac7cad112bf65d57eabda0af59d3939473b1ff"
+          "commitment_hash": "ba55049f4aa95b0911f3083d40ac7cad112bf65d57eabda0af59d3939473b1ff",
+          "source": "local"
         }
       ],
       "commit_block": 8731994,
@@ -36043,7 +36085,8 @@
           -29.82874,
           131.42352
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-QUE-118_909-202612241511",
@@ -36052,8 +36095,8 @@
       "location_name": "Valley of Lagoons (151 km W of Townsville, QLD)",
       "center_lat": -18.89948,
       "center_lon": 145.3905,
-      "t0_utc": "2026-12-24T15:11:00+00:00",
-      "t1_utc": "2026-12-25T04:25:00+00:00",
+      "t0_utc": "2026-12-24T15:11:00Z",
+      "t1_utc": "2026-12-25T04:25:00Z",
       "horizon_hours": 13.23,
       "voided": false,
       "void_reason": null,
@@ -37549,7 +37592,8 @@
           "ema_score": 0.22703,
           "normalized_weight": 0.42295,
           "latency_ms": 2.06,
-          "commitment_hash": "b91385e87d52f9be01492ba3b7e3dc3864617be9b3b0cfa36f63ac1121c28f6c"
+          "commitment_hash": "b91385e87d52f9be01492ba3b7e3dc3864617be9b3b0cfa36f63ac1121c28f6c",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -37568,7 +37612,8 @@
           "ema_score": 0.19358,
           "normalized_weight": 0.36064,
           "latency_ms": 2.31,
-          "commitment_hash": "95e8b12cd8cbdd732da9458554eb0d5e86c85ccd24479515a4c76d7fb8cd8d15"
+          "commitment_hash": "95e8b12cd8cbdd732da9458554eb0d5e86c85ccd24479515a4c76d7fb8cd8d15",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -37587,7 +37632,8 @@
           "ema_score": 0.11616,
           "normalized_weight": 0.21641,
           "latency_ms": 3.3,
-          "commitment_hash": "98266c9b5d577cb999bd93afd35567ba9d6dcd9238c8bf3b9db352d7f6a87034"
+          "commitment_hash": "98266c9b5d577cb999bd93afd35567ba9d6dcd9238c8bf3b9db352d7f6a87034",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -37606,7 +37652,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "d47a62f0786c7ea97d38f6d73d08d64b6a6db924021c1f841d4865ea835e2bad"
+          "commitment_hash": "d47a62f0786c7ea97d38f6d73d08d64b6a6db924021c1f841d4865ea835e2bad",
+          "source": "local"
         }
       ],
       "commit_block": 8731759,
@@ -37617,7 +37664,8 @@
           -18.89738,
           145.38968
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-SOU-186_822-202612240442",
@@ -37626,8 +37674,8 @@
       "location_name": "323 km NE of Eucla, SA",
       "center_lat": -29.82432,
       "center_lon": 131.50532,
-      "t0_utc": "2026-12-24T04:42:00+00:00",
-      "t1_utc": "2026-12-24T15:58:00+00:00",
+      "t0_utc": "2026-12-24T04:42:00Z",
+      "t1_utc": "2026-12-24T15:58:00Z",
       "horizon_hours": 11.27,
       "voided": false,
       "void_reason": null,
@@ -39123,7 +39171,8 @@
           "ema_score": 0.26301,
           "normalized_weight": 0.42408,
           "latency_ms": 2.69,
-          "commitment_hash": "6746a03c090d0544571fa1fd87cc163d52ba819bafdc0c348f3160b841cc9945"
+          "commitment_hash": "6746a03c090d0544571fa1fd87cc163d52ba819bafdc0c348f3160b841cc9945",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -39142,7 +39191,8 @@
           "ema_score": 0.20966,
           "normalized_weight": 0.33806,
           "latency_ms": 2.93,
-          "commitment_hash": "d24bd9e1d9038a39d15dd67f664265b3d24bd6371de1e9473d443ba03eb44f57"
+          "commitment_hash": "d24bd9e1d9038a39d15dd67f664265b3d24bd6371de1e9473d443ba03eb44f57",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -39161,7 +39211,8 @@
           "ema_score": 0.14752,
           "normalized_weight": 0.23785,
           "latency_ms": 14.67,
-          "commitment_hash": "de4bf2fa74df4817547a9d9a8d0988931426092a18d33d7d77431d103b4f65a0"
+          "commitment_hash": "de4bf2fa74df4817547a9d9a8d0988931426092a18d33d7d77431d103b4f65a0",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -39180,7 +39231,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "b15a05703b467bda74c6d7fc2beeeb5ceb22689af34045f0baffea3f191ea203"
+          "commitment_hash": "b15a05703b467bda74c6d7fc2beeeb5ceb22689af34045f0baffea3f191ea203",
+          "source": "local"
         }
       ],
       "commit_block": 8728614,
@@ -39199,7 +39251,8 @@
           -29.82302,
           131.44612
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-QUE-118_909-202612240304",
@@ -39208,8 +39261,8 @@
       "location_name": "Valley of Lagoons (151 km W of Townsville, QLD)",
       "center_lat": -18.88127,
       "center_lon": 145.40551,
-      "t0_utc": "2026-12-24T03:04:00+00:00",
-      "t1_utc": "2026-12-24T15:11:00+00:00",
+      "t0_utc": "2026-12-24T03:04:00Z",
+      "t1_utc": "2026-12-24T15:11:00Z",
       "horizon_hours": 12.12,
       "voided": false,
       "void_reason": null,
@@ -40705,7 +40758,8 @@
           "ema_score": 0.27434,
           "normalized_weight": 0.45399,
           "latency_ms": 2.78,
-          "commitment_hash": "79555ed7db5629e8323355815a34e1ee4a1da7ef949ff30a6da7125e313a8a28"
+          "commitment_hash": "79555ed7db5629e8323355815a34e1ee4a1da7ef949ff30a6da7125e313a8a28",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -40724,7 +40778,8 @@
           "ema_score": 0.20286,
           "normalized_weight": 0.3357,
           "latency_ms": 3.36,
-          "commitment_hash": "7a559473fce80769389f8b7b9de8e39eb98bd886410f8dba0b6acd4b56186423"
+          "commitment_hash": "7a559473fce80769389f8b7b9de8e39eb98bd886410f8dba0b6acd4b56186423",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -40743,7 +40798,8 @@
           "ema_score": 0.12709,
           "normalized_weight": 0.21031,
           "latency_ms": 3.91,
-          "commitment_hash": "620f3ad6af464c18de690353c2572b45731ab02ebf036ffe234240c1609d2e7f"
+          "commitment_hash": "620f3ad6af464c18de690353c2572b45731ab02ebf036ffe234240c1609d2e7f",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -40762,7 +40818,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "70b157ab3813abb2eb71c9c61ed87565db0c20343faf2af2806725c7eb2939fb"
+          "commitment_hash": "70b157ab3813abb2eb71c9c61ed87565db0c20343faf2af2806725c7eb2939fb",
+          "source": "local"
         }
       ],
       "commit_block": 8728124,
@@ -40781,7 +40838,8 @@
           -18.87367,
           145.41983
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-QUE-113_899-202612231613",
@@ -40790,8 +40848,8 @@
       "location_name": "Talaroo (38 km NE of Georgetown, QLD)",
       "center_lat": -18.06313,
       "center_lon": 143.80506,
-      "t0_utc": "2026-12-23T16:13:00+00:00",
-      "t1_utc": "2026-12-24T03:04:00+00:00",
+      "t0_utc": "2026-12-23T16:13:00Z",
+      "t1_utc": "2026-12-24T03:04:00Z",
       "horizon_hours": 10.85,
       "voided": false,
       "void_reason": null,
@@ -42287,7 +42345,8 @@
           "ema_score": 0.29946,
           "normalized_weight": 0.41827,
           "latency_ms": 6.83,
-          "commitment_hash": "ebb59cf6afa78ee7efa38c9c7377637159324adcf52b454385b829b3ef59beea"
+          "commitment_hash": "ebb59cf6afa78ee7efa38c9c7377637159324adcf52b454385b829b3ef59beea",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -42306,7 +42365,8 @@
           "ema_score": 0.24703,
           "normalized_weight": 0.34505,
           "latency_ms": 6.88,
-          "commitment_hash": "77026f8f70b0db19b5bb65e2fe55d3d35a45bf7531810bebcb4b31715fdf2fbe"
+          "commitment_hash": "77026f8f70b0db19b5bb65e2fe55d3d35a45bf7531810bebcb4b31715fdf2fbe",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -42325,7 +42385,8 @@
           "ema_score": 0.16945,
           "normalized_weight": 0.23668,
           "latency_ms": 8.5,
-          "commitment_hash": "230d43cbf9c9cd5b36b47781d78941335a60ed47391e43cbe6881c15d0d19051"
+          "commitment_hash": "230d43cbf9c9cd5b36b47781d78941335a60ed47391e43cbe6881c15d0d19051",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -42344,7 +42405,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "69b61bc47a121ea74943c63d2d95f01d11bdb7ec46811cf1a2dd838373a29d8e"
+          "commitment_hash": "69b61bc47a121ea74943c63d2d95f01d11bdb7ec46811cf1a2dd838373a29d8e",
+          "source": "local"
         }
       ],
       "commit_block": 8724869,
@@ -42411,7 +42473,8 @@
           -18.08877,
           143.79279
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-SOU-186_822-202612230418",
@@ -42420,8 +42483,8 @@
       "location_name": "323 km NE of Eucla, SA",
       "center_lat": -29.82455,
       "center_lon": 131.52196,
-      "t0_utc": "2026-12-23T04:18:00+00:00",
-      "t1_utc": "2026-12-23T15:35:00+00:00",
+      "t0_utc": "2026-12-23T04:18:00Z",
+      "t1_utc": "2026-12-23T15:35:00Z",
       "horizon_hours": 11.28,
       "voided": false,
       "void_reason": null,
@@ -43917,7 +43980,8 @@
           "ema_score": 0.25153,
           "normalized_weight": 0.4285,
           "latency_ms": 3.72,
-          "commitment_hash": "e2b1959ca908db9bfc194fdbf572fadde1cd12199ac1ea2a9c461339a864ae67"
+          "commitment_hash": "e2b1959ca908db9bfc194fdbf572fadde1cd12199ac1ea2a9c461339a864ae67",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -43936,7 +44000,8 @@
           "ema_score": 0.2029,
           "normalized_weight": 0.34565,
           "latency_ms": 4.24,
-          "commitment_hash": "f1609cdd38c4d9dd355fa6d505ccd8c7f5ef99083a3027712e96552b0d873647"
+          "commitment_hash": "f1609cdd38c4d9dd355fa6d505ccd8c7f5ef99083a3027712e96552b0d873647",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -43955,7 +44020,8 @@
           "ema_score": 0.13258,
           "normalized_weight": 0.22586,
           "latency_ms": 6.0,
-          "commitment_hash": "75f6a2af23b12254fa38fdf3b7465fadf9fa75597456f3a187e62ad8ad4f0a46"
+          "commitment_hash": "75f6a2af23b12254fa38fdf3b7465fadf9fa75597456f3a187e62ad8ad4f0a46",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -43974,7 +44040,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "087897076533836cede65a4b6914d29258777fe90756338973c867d86102a53e"
+          "commitment_hash": "087897076533836cede65a4b6914d29258777fe90756338973c867d86102a53e",
+          "source": "local"
         }
       ],
       "commit_block": 8721294,
@@ -44005,7 +44072,8 @@
           -29.81031,
           131.50246
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-QUE-113_899-202612230321",
@@ -44014,8 +44082,8 @@
       "location_name": "Talaroo (38 km NE of Georgetown, QLD)",
       "center_lat": -18.05082,
       "center_lon": 143.79834,
-      "t0_utc": "2026-12-23T03:21:00+00:00",
-      "t1_utc": "2026-12-23T16:13:00+00:00",
+      "t0_utc": "2026-12-23T03:21:00Z",
+      "t1_utc": "2026-12-23T16:13:00Z",
       "horizon_hours": 12.87,
       "voided": false,
       "void_reason": null,
@@ -45511,7 +45579,8 @@
           "ema_score": 0.18475,
           "normalized_weight": 0.38916,
           "latency_ms": 8.75,
-          "commitment_hash": "56269b606dd58cbb4089a8509dd80a01425c3a5bf3bf5a4b1154c0f5ec6a996f"
+          "commitment_hash": "56269b606dd58cbb4089a8509dd80a01425c3a5bf3bf5a4b1154c0f5ec6a996f",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -45530,7 +45599,8 @@
           "ema_score": 0.16373,
           "normalized_weight": 0.34489,
           "latency_ms": 9.97,
-          "commitment_hash": "ab64b846789f648602080726267cf7ddcf793da500b2101c7fa3bb560381b0ce"
+          "commitment_hash": "ab64b846789f648602080726267cf7ddcf793da500b2101c7fa3bb560381b0ce",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -45549,7 +45619,8 @@
           "ema_score": 0.12626,
           "normalized_weight": 0.26595,
           "latency_ms": 10.95,
-          "commitment_hash": "a14f0dc8700fbab3d2081ed19cb9e437cd10e569d4167dac0725f473514ac1ba"
+          "commitment_hash": "a14f0dc8700fbab3d2081ed19cb9e437cd10e569d4167dac0725f473514ac1ba",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -45568,7 +45639,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "f2dd2249e5316e4d79fa6277d128e153afaee53a9fd7d8da148bb154b6f0de15"
+          "commitment_hash": "f2dd2249e5316e4d79fa6277d128e153afaee53a9fd7d8da148bb154b6f0de15",
+          "source": "local"
         }
       ],
       "commit_block": 8721009,
@@ -45663,7 +45735,8 @@
           -18.04387,
           143.80661
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-SOU-186_822-202612221552",
@@ -45672,8 +45745,8 @@
       "location_name": "323 km NE of Eucla, SA",
       "center_lat": -29.81918,
       "center_lon": 131.49696,
-      "t0_utc": "2026-12-22T15:52:00+00:00",
-      "t1_utc": "2026-12-23T04:18:00+00:00",
+      "t0_utc": "2026-12-22T15:52:00Z",
+      "t1_utc": "2026-12-23T04:18:00Z",
       "horizon_hours": 12.43,
       "voided": false,
       "void_reason": null,
@@ -47169,7 +47242,8 @@
           "ema_score": 0.12714,
           "normalized_weight": 0.36963,
           "latency_ms": 4.35,
-          "commitment_hash": "45ad05a571e30484a3a25e23a4f5df62fd53f7fa25fd2f62e9df39795809f0c6"
+          "commitment_hash": "45ad05a571e30484a3a25e23a4f5df62fd53f7fa25fd2f62e9df39795809f0c6",
+          "source": "local"
         },
         {
           "uid": 3,
@@ -47188,7 +47262,8 @@
           "ema_score": 0.12344,
           "normalized_weight": 0.35887,
           "latency_ms": 4.07,
-          "commitment_hash": "9400bd24443dbb091fcb77bb48e942dce7576418daeed1f62de60dc750e70ec8"
+          "commitment_hash": "9400bd24443dbb091fcb77bb48e942dce7576418daeed1f62de60dc750e70ec8",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -47207,7 +47282,8 @@
           "ema_score": 0.09339,
           "normalized_weight": 0.2715,
           "latency_ms": 5.3,
-          "commitment_hash": "7771fdabf216c7e7736975e9897bd7c5c72c0312847f1ffa4a94c75f989b7a45"
+          "commitment_hash": "7771fdabf216c7e7736975e9897bd7c5c72c0312847f1ffa4a94c75f989b7a45",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -47226,7 +47302,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "2edbaf42b34043e28c96dcf83fb76e893495a4298f9aa80ecefdf067c16f8c0c"
+          "commitment_hash": "2edbaf42b34043e28c96dcf83fb76e893495a4298f9aa80ecefdf067c16f8c0c",
+          "source": "local"
         }
       ],
       "commit_block": 8717564,
@@ -47261,7 +47338,8 @@
           -29.81015,
           131.49283
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-SOU-187_822-202612221552",
@@ -47270,8 +47348,8 @@
       "location_name": "319 km NE of Eucla, SA",
       "center_lat": -29.88244,
       "center_lon": 131.5363,
-      "t0_utc": "2026-12-22T15:52:00+00:00",
-      "t1_utc": "2026-12-23T04:18:00+00:00",
+      "t0_utc": "2026-12-22T15:52:00Z",
+      "t1_utc": "2026-12-23T04:18:00Z",
       "horizon_hours": 12.43,
       "voided": false,
       "void_reason": null,
@@ -48767,7 +48845,8 @@
           "ema_score": 0.12026,
           "normalized_weight": 0.40957,
           "latency_ms": 11.98,
-          "commitment_hash": "78df701c6e4751b58e8d7cee4bb2282de76c50ac548210af87b2e2c9f31c368f"
+          "commitment_hash": "78df701c6e4751b58e8d7cee4bb2282de76c50ac548210af87b2e2c9f31c368f",
+          "source": "local"
         },
         {
           "uid": 3,
@@ -48786,7 +48865,8 @@
           "ema_score": 0.09409,
           "normalized_weight": 0.32047,
           "latency_ms": 11.25,
-          "commitment_hash": "b5596d9586395c93aff1ebd0d8fa1947ec73825919489c3d997e94ae99274597"
+          "commitment_hash": "b5596d9586395c93aff1ebd0d8fa1947ec73825919489c3d997e94ae99274597",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -48805,7 +48885,8 @@
           "ema_score": 0.07926,
           "normalized_weight": 0.26995,
           "latency_ms": 11.16,
-          "commitment_hash": "7a03ff108f9f6973486f1003fbe2ee6d13fa1c99fb23048cef61a0d09bae71aa"
+          "commitment_hash": "7a03ff108f9f6973486f1003fbe2ee6d13fa1c99fb23048cef61a0d09bae71aa",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -48824,7 +48905,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "c069614fff45d5eacfe0af3f033008afc72fe16be36170257ad0c05dad7c5064"
+          "commitment_hash": "c069614fff45d5eacfe0af3f033008afc72fe16be36170257ad0c05dad7c5064",
+          "source": "local"
         }
       ],
       "commit_block": 8717564,
@@ -48947,7 +49029,8 @@
           -29.90682,
           131.52762
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-QUE-118_899-202612220342",
@@ -48956,8 +49039,8 @@
       "location_name": "Forsayth (75 km SE of Georgetown, QLD)",
       "center_lat": -18.87396,
       "center_lon": 143.82302,
-      "t0_utc": "2026-12-22T03:42:00+00:00",
-      "t1_utc": "2026-12-22T15:50:00+00:00",
+      "t0_utc": "2026-12-22T03:42:00Z",
+      "t1_utc": "2026-12-22T15:50:00Z",
       "horizon_hours": 12.13,
       "voided": false,
       "void_reason": null,
@@ -50453,7 +50536,8 @@
           "ema_score": 0.14788,
           "normalized_weight": 0.43519,
           "latency_ms": 3.18,
-          "commitment_hash": "12d28a6995eef4dabc4aa3db1368eb27b2268e401d2c6ef4b86634849d056e7c"
+          "commitment_hash": "12d28a6995eef4dabc4aa3db1368eb27b2268e401d2c6ef4b86634849d056e7c",
+          "source": "local"
         },
         {
           "uid": 3,
@@ -50472,7 +50556,8 @@
           "ema_score": 0.11214,
           "normalized_weight": 0.33002,
           "latency_ms": 2.94,
-          "commitment_hash": "9924ab0fe9bb317cbfbd7bc8b729a575e639cab3e65662df842787b00bb05a19"
+          "commitment_hash": "9924ab0fe9bb317cbfbd7bc8b729a575e639cab3e65662df842787b00bb05a19",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -50491,7 +50576,8 @@
           "ema_score": 0.07978,
           "normalized_weight": 0.23479,
           "latency_ms": 3.14,
-          "commitment_hash": "8152999ac25c7c2997814cce8b9fded9c4fc7ca99b84dc4551a57e785ab71c12"
+          "commitment_hash": "8152999ac25c7c2997814cce8b9fded9c4fc7ca99b84dc4551a57e785ab71c12",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -50510,7 +50596,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "c331481ed91a9f59894c5f4ef9f2c604eb8184a7d72db963e24cf2ec8ccd29c4"
+          "commitment_hash": "c331481ed91a9f59894c5f4ef9f2c604eb8184a7d72db963e24cf2ec8ccd29c4",
+          "source": "local"
         }
       ],
       "commit_block": 8713914,
@@ -50533,7 +50620,8 @@
           -18.9213,
           143.76411
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-QUE-118_907-202612220340",
@@ -50542,8 +50630,8 @@
       "location_name": "Greenvale (177 km NW of Charters Towers, QLD)",
       "center_lat": -18.9123,
       "center_lon": 145.12888,
-      "t0_utc": "2026-12-22T03:40:00+00:00",
-      "t1_utc": "2026-12-22T14:52:00+00:00",
+      "t0_utc": "2026-12-22T03:40:00Z",
+      "t1_utc": "2026-12-22T14:52:00Z",
       "horizon_hours": 11.2,
       "voided": false,
       "void_reason": null,
@@ -52039,7 +52127,8 @@
           "ema_score": 0.04508,
           "normalized_weight": 0.39662,
           "latency_ms": 6.96,
-          "commitment_hash": "d105e41c51d2e88075c85899b936be47474cbb6ca8b558a3a70a39c103f4708c"
+          "commitment_hash": "d105e41c51d2e88075c85899b936be47474cbb6ca8b558a3a70a39c103f4708c",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -52058,7 +52147,8 @@
           "ema_score": 0.0439,
           "normalized_weight": 0.38623,
           "latency_ms": 7.09,
-          "commitment_hash": "51a41f1178a6f980e508c1cb65908e9ddf0a76da3f8e05e5e57e4e7bdc99cf8c"
+          "commitment_hash": "51a41f1178a6f980e508c1cb65908e9ddf0a76da3f8e05e5e57e4e7bdc99cf8c",
+          "source": "local"
         },
         {
           "uid": 1,
@@ -52077,7 +52167,8 @@
           "ema_score": 0.02468,
           "normalized_weight": 0.21715,
           "latency_ms": 7.27,
-          "commitment_hash": "8bef63d72f70ba96788ab2250f6763ff931dbcf00778eccd24795ef7cfca699f"
+          "commitment_hash": "8bef63d72f70ba96788ab2250f6763ff931dbcf00778eccd24795ef7cfca699f",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -52096,7 +52187,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.02,
-          "commitment_hash": "43f8ddf10e043d2cc970a9ad8061f2f770fb4012713b98d8b4297064eb3945cf"
+          "commitment_hash": "43f8ddf10e043d2cc970a9ad8061f2f770fb4012713b98d8b4297064eb3945cf",
+          "source": "local"
         }
       ],
       "commit_block": 8713904,
@@ -52167,7 +52259,8 @@
           -18.86551,
           145.11447
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     },
     {
       "round_id": "AU-SOU-187_822-202612210357",
@@ -52176,8 +52269,8 @@
       "location_name": "319 km NE of Eucla, SA",
       "center_lat": -29.90176,
       "center_lon": 131.45397,
-      "t0_utc": "2026-12-21T03:57:00+00:00",
-      "t1_utc": "2026-12-21T15:13:00+00:00",
+      "t0_utc": "2026-12-21T03:57:00Z",
+      "t1_utc": "2026-12-21T15:13:00Z",
       "horizon_hours": 11.27,
       "voided": false,
       "void_reason": null,
@@ -53673,7 +53766,8 @@
           "ema_score": 0.01128,
           "normalized_weight": 1.0,
           "latency_ms": 12.32,
-          "commitment_hash": "2e8d87764bbc3599f603ec7cf2f1cabfac133259f8142abc18e92c80b9f07b1c"
+          "commitment_hash": "2e8d87764bbc3599f603ec7cf2f1cabfac133259f8142abc18e92c80b9f07b1c",
+          "source": "local"
         },
         {
           "uid": 2,
@@ -53692,7 +53786,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 10.56,
-          "commitment_hash": "ff783b2d78742a5325c8b960dfe206721cab94857ae8cd36104dfb7350e00f29"
+          "commitment_hash": "ff783b2d78742a5325c8b960dfe206721cab94857ae8cd36104dfb7350e00f29",
+          "source": "local"
         },
         {
           "uid": 3,
@@ -53711,7 +53806,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 10.8,
-          "commitment_hash": "a5392459c505d7708617e148ddfdfc25e255232ba1bb0f2c62bdc5e6935b8059"
+          "commitment_hash": "a5392459c505d7708617e148ddfdfc25e255232ba1bb0f2c62bdc5e6935b8059",
+          "source": "local"
         },
         {
           "uid": 4,
@@ -53730,7 +53826,8 @@
           "ema_score": 0.0,
           "normalized_weight": 0.0,
           "latency_ms": 0.03,
-          "commitment_hash": "0917f8408e98804c7e16a25be3e145325b653e82d549516101b6ff791c64e030"
+          "commitment_hash": "0917f8408e98804c7e16a25be3e145325b653e82d549516101b6ff791c64e030",
+          "source": "local"
         }
       ],
       "commit_block": 8706789,
@@ -53837,7 +53934,8 @@
           -29.88669,
           131.46318
         ]
-      }
+      },
+      "settlement_mode": "historical_bootstrap"
     }
   ]
 }

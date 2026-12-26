@@ -141,6 +141,7 @@ export interface MinerLeaderboardRow {
   source?: string;
   avg_brier: number;
   avg_skill_vs_static: number;
+  diagnostic_bootstrap_skill?: number | null;
   ema_score: number;
   normalized_weight: number;
   rounds_scored: number;

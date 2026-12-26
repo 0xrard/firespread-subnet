@@ -38,6 +38,14 @@ from firespread.config import (
     CLUSTER_AFF_L1_DECAY_SCALE,
     CLUSTER_AFF_VCOS_FLOOR,
     CLUSTER_AFF_VCOS_SPAN,
+    CLUSTER_DETAIL_AFFRESID_CEIL,
+    CLUSTER_DETAIL_AFFRESID_SPAN,
+    CLUSTER_DETAIL_CAP,
+    CLUSTER_DETAIL_HP_K,
+    CLUSTER_DETAIL_L1_FLOOR,
+    CLUSTER_DETAIL_L1_SPAN,
+    CLUSTER_DETAIL_VCOS_FLOOR,
+    CLUSTER_DETAIL_VCOS_SPAN,
     CLUSTER_IID_RATIO_CEIL,
     CLUSTER_IID_RATIO_SPAN,
     CLUSTER_IID_SM_L1_SCALE,
@@ -52,9 +60,13 @@ from firespread.config import (
     CLUSTER_RESIDUAL_COS_FLOOR,
     CLUSTER_RESIDUAL_COS_SPAN,
     CLUSTER_SOFT_EXPONENT,
+    CONSENSUS_AGREEMENT_L1_FULL,
+    CONSENSUS_AGREEMENT_L1_ZERO,
+    CONSENSUS_CLUSTER_KERNEL_THRESHOLD,
+    CONSENSUS_CLUSTER_MIN_BASELINE_DEV,
     CONSENSUS_MAX_MINER_WEIGHT,
-    CONSENSUS_NEFF_PRIOR,
     CONSENSUS_P_MAX,
+    CONSENSUS_TRUST_SINGLE_CLUSTER,
     EMA_ABSENT_DECAY,
     EMA_ALPHA,
     EMA_COLLAPSE_KEEP,
@@ -63,6 +75,8 @@ from firespread.config import (
     EMA_POOLED_DECAY,
     EXACT_CLONE_L1_THRESHOLD,
     EXACT_CLONE_SIM_THRESHOLD,
+    LATE_ARRIVAL_KERNEL_FLOOR,
+    LATE_ARRIVAL_KERNEL_SPAN,
     LATE_ARRIVAL_MAX_PENALTY,
     LATE_ARRIVAL_RAMP_MS,
     LATENCY_HARD_MS,
@@ -258,24 +272,48 @@ def _centered_cos_pos(a: np.ndarray, b: np.ndarray) -> float:
     return max(0.0, float(np.dot(ca, cb) / (na * nb)))
 
 
+def _highpass_affine_residual(a: np.ndarray, b: np.ndarray, k: int = CLUSTER_DETAIL_HP_K) -> float:
+    """Affine-invariant fine-detail mismatch in [0, 1] (0 = identical detail up to scale).
+
+    Removing a moving average isolates fine spatial detail. A smooth-noise clone
+    (base + low-frequency field) keeps the base detail almost exactly, while an
+    independently modelled forecast that diverges by the same L1 amount also
+    diverges in detail. Returns 1.0 (no detail evidence) for flat forecasts.
+    """
+    ha = a - _smooth_1d(a, k)
+    hb = b - _smooth_1d(b, k)
+    na = float(np.linalg.norm(ha))
+    nb = float(np.linalg.norm(hb))
+    if na < 1e-9 or nb < 1e-9:
+        return 1.0
+    scale = float(np.dot(ha, hb) / max(float(np.dot(ha, ha)), 1e-12))
+    return float(min(1.0, np.linalg.norm(hb - scale * ha) / nb))
+
+
 def residual_kernel_similarity(
     r1: np.ndarray,
     r2: np.ndarray,
     v1: np.ndarray | None = None,
     v2: np.ndarray | None = None,
 ) -> float:
-    """Continuous cliff-free 4-channel similarity kernel in [0, 1] over residuals & raw grids (A3).
+    """Continuous cliff-free 5-channel similarity kernel in [0, 1] over residuals & raw grids (A3).
 
-    Combines four smooth, zero-cliff signals:
+    Combines five smooth, zero-cliff signals:
     1. Residual-direction match (`s_res`): catches smooth-noise and correlated clones while
        leaving independent physics/ML models unpenalized when their residuals diverge.
     2. Scale/shrink-invariant affine shape match (`s_aff`): catches shrink-to-mean coalitions
        (`mu + alpha*(base - mu)`) whose raw centered cosine stays near 1.0 even as L1 grows.
-    3. Tight raw-space proximity (`s_prox`): catches near-baseline clones (`climatology +/- 0.02`)
-       and low-amplitude smoothed perturbations whose residuals are noisy.
+    3. Tight raw-space proximity (`s_prox`): catches near-clones at very small L1. The scale is
+       deliberately tight: independent physics/ML/iso models routinely sit at L1 ~0.02-0.05 from
+       each other, and a wider proximity channel false-flagged them as clones.
     4. Denoised i.i.d.-noise detector (`s_iid`): compares 7-point smoothed L1 against raw L1 to
        catch i.i.d. pixel noise (`uniform(-a, a)` or `sign +/-0.03`) without flagging spatially
        distinct physical/ML models.
+    5. Fine-detail identity (`s_detail`): smoothing-invariant channel for smooth-noise clones.
+       Adding a low-frequency field moves raw L1 far enough to defeat proximity/residual
+       channels, but leaves the base forecast's high-pass detail intact; independent models
+       diverging by that much L1 diverge in detail too. Gated to large L1 so it only rescues
+       pairs the other channels miss, and capped below exact-clone certainty.
     """
     raw_a = v1 if v1 is not None else r1
     raw_b = v2 if v2 is not None else r2
@@ -307,7 +345,16 @@ def residual_kernel_similarity(
         * math.exp(-((sm_l1 / CLUSTER_IID_SM_L1_SCALE) ** 2))
         * max(0.0, min(1.0, (sm_vcos - CLUSTER_IID_VCOS_FLOOR) / CLUSTER_IID_VCOS_SPAN))
     )
-    return float(max(0.0, min(1.0, max(s_res, s_aff, s_prox, s_iid))))
+    s_detail = 0.0
+    if l1 > CLUSTER_DETAIL_L1_FLOOR:
+        hp_resid = _highpass_affine_residual(raw_a, raw_b)
+        s_detail = min(
+            CLUSTER_DETAIL_CAP,
+            max(0.0, min(1.0, (CLUSTER_DETAIL_AFFRESID_CEIL - hp_resid) / CLUSTER_DETAIL_AFFRESID_SPAN))
+            * max(0.0, min(1.0, (vcos - CLUSTER_DETAIL_VCOS_FLOOR) / CLUSTER_DETAIL_VCOS_SPAN))
+            * max(0.0, min(1.0, (l1 - CLUSTER_DETAIL_L1_FLOOR) / CLUSTER_DETAIL_L1_SPAN)),
+        )
+    return float(max(0.0, min(1.0, max(s_res, s_aff, s_prox, s_iid, s_detail))))
 
 
 def compute_anti_copy_multipliers(
@@ -328,6 +375,10 @@ def compute_anti_copy_multipliers(
       keeping total coalition multiplier near `~0.85-1.0` from below (avoiding `0.25-0.42` over-penalty
       and lifting independent honest physics multipliers while ensuring Sybil splitting never pays).
     - NO hard-zero on delayed identical submissions (`> window_ms`); originators keep full `1.0`.
+    - Late-arrival amplification is gated by similarity confidence: only high-kernel pairs
+      (exact/noisy/shrink/smooth copies) earn the extra penalty. A moderately similar
+      independent model that merely arrives later (remote honest physics) keeps simultaneity
+      cluster sharing instead of being punished for network position.
 
     Returns list of (multiplier, sybil_flag, copycat_flag) aligned with inputs.
     """
@@ -372,8 +423,13 @@ def compute_anti_copy_multipliers(
                 # Peer j arrived much later than i -> protect originator i from copycat dilution
                 w_arr = 0.0
             elif dt > window_ms:
-                # i arrived later than similar peer j -> soft arrival penalty, NEVER hard-zero (A4)
-                w_arr = 1.0 + min(LATE_ARRIVAL_MAX_PENALTY, (dt - window_ms) / LATE_ARRIVAL_RAMP_MS)
+                # i arrived later than similar peer j -> soft arrival penalty, NEVER hard-zero (A4).
+                # Amplification scales with kernel confidence so moderately similar independent
+                # models are not punished for arriving later; copies (kernel ~0.8-1.0) keep it all.
+                confidence = max(0.0, min(1.0, (k_val - LATE_ARRIVAL_KERNEL_FLOOR) / LATE_ARRIVAL_KERNEL_SPAN))
+                w_arr = 1.0 + confidence * min(
+                    LATE_ARRIVAL_MAX_PENALTY, (dt - window_ms) / LATE_ARRIVAL_RAMP_MS
+                )
                 late_clone_mass += k_val
             else:
                 w_arr = 1.0
@@ -418,8 +474,20 @@ def build_consensus_grid(
     - Probability clip `[0.0, p_max]` enforced for ALL counts including single-miner consensus.
     - Anti-Sybil cluster discounting applied to consensus weights before aggregation so 3 identical
       all-ones Sybils cannot outvote honest miners in the weighted median.
-    - Non-lifting weight cap: capping a dominant miner NEVER lifts a tiny (`w=0.01`) miner's weight;
-      capped excess weight anchors to calibrated climatology baseline instead.
+    - Trust is computed at CLUSTER level, not miner level: identical Sybils form one effective
+      cluster however many UIDs they split across, so a Sybil-only set is trusted exactly like a
+      lone miner and the map stays anchored to baseline instead of saturating. Independent
+      clusters that agree with each other earn trust quickly, so honest miners with unequal
+      reputation still move the map; independent clusters that flatly disagree (attacker
+      all-ones vs honest) earn none and the map stays at baseline.
+    - Non-lifting weight cap: capping a dominant cluster NEVER lifts a tiny (`w=0.01`) miner's
+      weight; capped excess weight anchors to calibrated climatology baseline instead.
+
+    Prerequisite: `fire_grid_t0` (the climatology baseline anchor) is REQUIRED for any
+    public-facing consensus. Without it there is nothing to anchor to: weights renormalize
+    among miners and a Sybil-only set can saturate the map. The no-baseline path is retained
+    only for backward-compatible internal aggregation; production paths (settle/validator)
+    always pass `fire_grid_t0`.
     """
     if not forecasts:
         if fire_grid_t0 is not None:
@@ -462,14 +530,14 @@ def build_consensus_grid(
 
     # Sybil-proof consensus weight discounting: cluster-identical forecasts share weight (~1/k^2)
     # so 3 identical all-ones Sybils cannot hijack the weighted median!
+    if fire_grid_t0 is not None:
+        roi = compute_burnable_roi_mask(fire_grid_t0, elevation_grid)
+        vecs = [g[roi] for g in stacked]
+        bvec = base_grid[roi] if base_grid is not None else None
+    else:
+        vecs = [g.reshape(-1) for g in stacked]
+        bvec = None
     if len(valid_grids) >= 2:
-        if fire_grid_t0 is not None:
-            roi = compute_burnable_roi_mask(fire_grid_t0, elevation_grid)
-            vecs = [g[roi] for g in stacked]
-            bvec = base_grid[roi] if base_grid is not None else None
-        else:
-            vecs = [g.reshape(-1) for g in stacked]
-            bvec = None
         # Use simultaneous timing (0.0) in consensus so identical Sybils are discounted symmetrically
         ac_cons = compute_anti_copy_multipliers(vecs, [0.0] * len(vecs), baseline_vector=bvec)
         ac_factors = np.array([m for m, _, _ in ac_cons], dtype=np.float64)
@@ -482,15 +550,80 @@ def build_consensus_grid(
         return [[0.0 for _ in range(n)] for _ in range(n)]
     w_arr = w_arr / w_sum
 
-    # Non-lifting consensus cap (<= 0.35) + effective-miner shrinkage (n_eff / (n_eff + 1.5))
-    # anchored to calibrated 4-bin climatology (consensus-only; reward weights untouched, A5).
-    # Prevents BOTH lone all-ones miners (w=1.0) AND dominant attackers (w_atk >= 0.25) from
-    # flooding 441/441 cells while allowing 3+ honest diverse miners to drive the public map.
+    # Cluster-level trust + per-cluster cap anchored to calibrated climatology (A5).
+    # Miner-level n_eff was Sybil-inflatable: k identical copies renormalized to n_eff=k and
+    # outvoted the anchor. Grouping by kernel similarity first makes copies one cluster with
+    # one capped share and single-cluster trust, while genuinely independent miners keep
+    # separate shares. Agreement between the two largest clusters gates trust so a dominant
+    # attacker disagreeing with honest miners cannot move the map, without penalizing an
+    # honest majority for a minority Sybil cluster's disagreement.
     anchor_weight = 0.0
     if base_grid is not None:
-        n_eff = 1.0 / max(float(np.sum(w_arr * w_arr)), 1e-9)
-        trust = n_eff / (n_eff + float(CONSENSUS_NEFF_PRIOR))
-        w_capped = np.minimum(w_arr, float(max_miner_weight)) if (0.0 < max_miner_weight < 1.0) else w_arr
+        m = len(valid_grids)
+        parent = list(range(m))
+
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        # Near-baseline forecasts share residual shape (~-baseline) without copying each
+        # other, so kernel similarity alone would merge independent honest miners into one
+        # cluster. Only merge forecasts that also materially deviate from baseline: those
+        # are the ones whose agreement is evidence of a shared (possibly Sybil) source and
+        # whose saturation the anchor must bound.
+        baseline_dev = [
+            float(np.mean(np.abs(vecs[i] - bvec))) if bvec is not None else 1.0 for i in range(m)
+        ]
+        for i in range(m):
+            for j in range(i + 1, m):
+                if min(baseline_dev[i], baseline_dev[j]) < CONSENSUS_CLUSTER_MIN_BASELINE_DEV:
+                    continue
+                d_ij = float(np.mean(np.abs(vecs[i] - vecs[j])))
+                if d_ij <= EXACT_CLONE_L1_THRESHOLD:
+                    k_ij = 1.0
+                else:
+                    r_i = vecs[i] - bvec if bvec is not None else vecs[i]
+                    r_j = vecs[j] - bvec if bvec is not None else vecs[j]
+                    k_ij = residual_kernel_similarity(r_i, r_j, vecs[i], vecs[j])
+                if k_ij >= CONSENSUS_CLUSTER_KERNEL_THRESHOLD:
+                    parent[find(i)] = find(j)
+
+        clusters: dict[int, list[int]] = {}
+        for i in range(m):
+            clusters.setdefault(find(i), []).append(i)
+        cluster_list = list(clusters.values())
+        cluster_shares = np.array(
+            [float(np.sum(w_arr[idxs])) for idxs in cluster_list], dtype=np.float64
+        )
+        n_eff_cluster = 1.0 / max(float(np.sum(cluster_shares * cluster_shares)), 1e-9)
+        trust = 1.0 - (1.0 - float(CONSENSUS_TRUST_SINGLE_CLUSTER)) / (n_eff_cluster**2)
+
+        if len(cluster_list) >= 2:
+            order = np.argsort(cluster_shares)[::-1]
+            top_means = []
+            for c_idx in order[:2]:
+                idxs = cluster_list[int(c_idx)]
+                cw = w_arr[idxs] / max(float(np.sum(w_arr[idxs])), 1e-12)
+                top_means.append(np.tensordot(cw, stacked[idxs], axes=(0, 0)))
+            top2_l1 = float(np.mean(np.abs(top_means[0] - top_means[1])))
+            agreement = max(
+                0.0,
+                min(
+                    1.0,
+                    (CONSENSUS_AGREEMENT_L1_ZERO - top2_l1)
+                    / max(CONSENSUS_AGREEMENT_L1_ZERO - CONSENSUS_AGREEMENT_L1_FULL, 1e-9),
+                ),
+            )
+            trust *= agreement
+
+        # Per-cluster cap: scale a cluster's members down proportionally, never lift others.
+        w_capped = w_arr.copy()
+        if 0.0 < max_miner_weight < 1.0:
+            for idxs, share in zip(cluster_list, cluster_shares):
+                if share > float(max_miner_weight):
+                    w_capped[idxs] = w_arr[idxs] * (float(max_miner_weight) / share)
         w_eff = w_capped * trust
         anchor_weight = max(0.0, 1.0 - float(np.sum(w_eff)))
         w_arr = w_eff

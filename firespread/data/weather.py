@@ -16,7 +16,7 @@ from firespread.config import (
     OPEN_METEO_ELEVATION_URL,
     OPEN_METEO_FORECAST_URL,
 )
-from firespread.protocol import WeatherContext
+from firespread.protocol import WeatherContext, format_utc_z
 
 
 def _read_bounded_json(resp: httpx.Response, max_bytes: int = MAX_WEATHER_BYTES) -> Any:
@@ -381,7 +381,7 @@ def build_hourly_fire_outlook(
         steps.append(
             {
                 "offset_h": offset,
-                "utc_iso": t0_bucket.isoformat(),
+                "utc_iso": format_utc_z(t0_bucket),
                 "temp_c": round(sum(v["temp"] for v in vals) / len(vals), 1),
                 "rh_pct": round(sum(v["rh"] for v in vals) / len(vals), 0),
                 "wind_speed_kmh": round(math.hypot(ux, uy), 1),
@@ -444,7 +444,7 @@ def fetch_elevation_grid(
 ) -> list[list[float]]:
     """Fetch exact Copernicus 90m DEM elevation at 1 km resolution around active fire cells.
 
-    Samples every 1 km cell within <=6 km of any T0 burning cell (typically 70-120 cells = 1-2 fast
+    Samples every 1 km cell within <=5.5 km of any T0 burning cell (typically 70-120 cells = 1-2 fast
     Open-Meteo Elevation calls). Ocean / bay cells return 0.0 m; land returns > 0.0 m.
     Cells outside the active fire zone default to 10.0 m (generic land) and are suppressed by distance.
     """

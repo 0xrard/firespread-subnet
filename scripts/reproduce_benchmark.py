@@ -4,6 +4,11 @@
 Evaluates all 4 reference miners strictly chronologically against the calibrated empirical
 climatology baseline (A1) using linear pooled strictly proper scoring (A2) and ocean-masked ROI (B-12).
 Saves exact verifiable output to `docs/benchmark_results.json` so every number in README & PITCH is reproducible.
+
+Determinism (D1): forecast latency/arrival are NOT wall-clock here. Each miner's
+``latency_ms`` is replayed from the value recorded for that (round, uid) in the
+committed snapshot's ``miner_scores`` (fixed fallback below if a record is
+missing), so repeated offline runs produce byte-identical output, weight included.
 """
 
 from __future__ import annotations
@@ -25,7 +30,10 @@ from firespread.miners import (
     LazyStaticMiner,
     WindSlopePhysicsMiner,
 )
-from firespread.protocol import FireChallenge, WeatherContext
+from firespread.protocol import FireChallenge, WeatherContext, format_utc_z
+
+# Fixed fallback only if a (round, uid) has no recorded latency in the snapshot.
+FALLBACK_LATENCY_MS = 10.0
 from firespread.scoring import (
     brier_and_logloss,
     compute_burnable_roi_mask,
@@ -39,6 +47,13 @@ def main() -> None:
     snap_path = ROOT / "web" / "public" / "data" / "firespread_snapshot.json"
     snap = json.loads(snap_path.read_text(encoding="utf-8"))
     rounds = sorted(snap["verified_rounds"], key=lambda x: x["t0_utc"])  # Strict chronological order
+    # D1: recorded per-(round, uid) latency from the committed artifact itself.
+    recorded_latency_ms = {
+        (r["round_id"], int(ms["uid"])): float(ms["latency_ms"])
+        for r in snap["verified_rounds"]
+        for ms in r.get("miner_scores", [])
+        if ms.get("latency_ms") is not None
+    }
 
     miners = [
         CalibratedSpatioMLMiner(1, "hk_ml"),
@@ -97,10 +112,10 @@ def main() -> None:
         )
 
         # Strict zero-lookahead fit: only rounds whose T1 <= current T0
-        ch_t0_dt = datetime.fromisoformat(ch.t0_utc)
+        ch_t0_dt = datetime.fromisoformat(ch.t0_utc.replace("Z", "+00:00"))
         eligible_ch, eligible_gt, eligible_t0 = [], [], []
         for pch, pgt, pt0g in zip(past_ch, past_gt, past_t0):
-            pt1 = datetime.fromisoformat(pch.t0_utc) + timedelta(hours=pch.horizon_hours)
+            pt1 = datetime.fromisoformat(pch.t0_utc.replace("Z", "+00:00")) + timedelta(hours=pch.horizon_hours)
             if pt1 <= ch_t0_dt:
                 eligible_ch.append(pch)
                 eligible_gt.append(pgt)
@@ -110,6 +125,12 @@ def main() -> None:
 
         clim_rates = fit_climatology_rates(eligible_t0, eligible_gt) if len(eligible_t0) >= 3 else None
         fcs = [m.forecast(ch) for m in miners]
+        for fc in fcs:
+            # D1: replace wall-clock latency/arrival/submission time with the
+            # recorded snapshot values so settlement is fully deterministic.
+            fc.latency_ms = recorded_latency_ms.get((r["round_id"], fc.uid), FALLBACK_LATENCY_MS)
+            fc.arrival_ms = fc.latency_ms
+            fc.submitted_at_utc = format_utc_z(r["t0_utc"])
         settlement, ema = settle_round(
             ch,
             fcs,
@@ -163,11 +184,12 @@ def main() -> None:
     results.sort(key=lambda x: x["avg_proper_loss"])
 
     raw_gen = str(snap.get("generated_at_utc", ""))
-    norm_gen = raw_gen.split(".")[0].replace("+00:00", "") + "Z" if raw_gen else ""
+    norm_gen = format_utc_z(raw_gen) if raw_gen else ""
 
     summary = {
         "source_artifact": "web/public/data/firespread_snapshot.json",
         "snapshot_generated_at_utc": norm_gen,
+        "latency_mode": "recorded_snapshot_latency_ms",
         "valid_rounds": valid_rounds,
         "voided_rounds": voided_rounds,
         "climatology_baseline_avg_brier": round(float(np.mean(base_briers)), 5),

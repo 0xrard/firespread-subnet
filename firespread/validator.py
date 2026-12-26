@@ -42,6 +42,7 @@ from firespread.protocol import (
     FireChallenge,
     MinerForecast,
     RoundSettlement,
+    format_utc_z,
     generate_round_id,
 )
 from firespread.receipt_store import ValidatorReceiptStore
@@ -297,7 +298,7 @@ class FireSpreadValidator:
                 challenge=ch,
                 forecasts=valid_fcs,
                 ground_truth_grid_t1=g1,
-                t1_utc=t1_pass.dt.isoformat(),
+                t1_utc=format_utc_z(t1_pass.dt),
                 prior_ema_scores=self.ema_scores,
                 cloud_cover_pct=t1_cloud,
                 cloud_data_status=cloud_status,
@@ -316,7 +317,7 @@ class FireSpreadValidator:
             self.receipt_store.mark_settled(
                 ch.round_id,
                 [fc.uid for fc in valid_fcs],
-                {"t1_utc": t1_pass.dt.isoformat(), "voided": settlement.voided},
+                {"t1_utc": format_utc_z(t1_pass.dt), "voided": settlement.voided},
             )
             settled_out.append(settlement)
 
@@ -432,7 +433,7 @@ class FireSpreadValidator:
                         region=c.region,
                         center_lat=lat0,
                         center_lon=lon0,
-                        t0_utc=p0.dt.isoformat(),
+                        t0_utc=format_utc_z(p0.dt),
                         horizon_hours=gap_h,
                         grid_size=GRID_SIZE,
                         cell_size_km=CELL_SIZE_KM,
@@ -446,7 +447,7 @@ class FireSpreadValidator:
                         netuid=netuid_val,
                         validator_hotkey=val_hk,
                     )
-                    raw_pairs.append((p0.dt, c, ch, g1, p1.dt.isoformat(), t0_anchors))
+                    raw_pairs.append((p0.dt, c, ch, g1, format_utc_z(p1.dt), t0_anchors))
                     pair_count += 1
                     if pair_count >= 3:
                         break
@@ -602,13 +603,13 @@ class FireSpreadValidator:
             existing_pending = self.receipt_store.get_pending_challenge(
                 live_rid,
                 cluster_id=c.cluster_id,
-                t0_utc=last_pass.dt.isoformat(),
+                t0_utc=format_utc_z(last_pass.dt),
                 horizon_hours=12.0,
             )
             already_settled = self.receipt_store.is_event_settled(
                 live_rid,
                 cluster_id=c.cluster_id,
-                t0_utc=last_pass.dt.isoformat(),
+                t0_utc=format_utc_z(last_pass.dt),
                 horizon_hours=12.0,
             )
 
@@ -640,7 +641,7 @@ class FireSpreadValidator:
                     region=c.region,
                     center_lat=lat0,
                     center_lon=lon0,
-                    t0_utc=last_pass.dt.isoformat(),
+                    t0_utc=format_utc_z(last_pass.dt),
                     horizon_hours=12.0,
                     grid_size=GRID_SIZE,
                     cell_size_km=CELL_SIZE_KM,
@@ -702,8 +703,8 @@ class FireSpreadValidator:
                     "hotspot_lat": round(peak_det.lat, 5),
                     "hotspot_lon": round(peak_det.lon, 5),
                     "t0_anchors": t0_anchors,
-                    "t0_utc": last_pass.dt.isoformat(),
-                    "next_pass_eta_utc": (last_pass.dt + timedelta(hours=6)).isoformat(),
+                    "t0_utc": format_utc_z(last_pass.dt),
+                    "next_pass_eta_utc": format_utc_z(last_pass.dt + timedelta(hours=6)),
                     "next_pass_eta_estimated": True,
                     "horizon_hours": 12.0,
                     "active_pixel_count": len(last_pass.detections),
@@ -769,7 +770,7 @@ class FireSpreadValidator:
 
         non_void = [r for r in verified_rounds if not r.voided]
         return {
-            "generated_at_utc": now_utc.replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+            "generated_at_utc": format_utc_z(now_utc.replace(microsecond=0)),
             "subnet_status": {
                 "name": "FireSpread",
                 "phase_1_region": "Australia (NASA FIRMS NOAA-20 + NOAA-21 VIIRS 375m)",
@@ -780,7 +781,7 @@ class FireSpreadValidator:
                 "last_weights_mode": tx_result.mode if tx_result else "pending_testnet_slot",
                 "total_detections_7d": len(detections),
                 "detections_24h": len(det_24h),
-                "latest_satellite_utc": latest_det_dt.isoformat(),
+                "latest_satellite_utc": format_utc_z(latest_det_dt),
                 "active_clusters_count": len(clusters),
                 "verified_rounds_count": len(non_void),
                 "voided_cloud_rounds": len(verified_rounds) - len(non_void),

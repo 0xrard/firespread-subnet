@@ -83,16 +83,26 @@ CLIMATOLOGY_PRIOR_BINS: tuple[tuple[float, float], ...] = (
 CLIMATOLOGY_PRIOR_STRENGTH_ROUNDS = 10.0  # Equal-round shrinkage preventing 1 outlier fire from spiking baseline
 CLIMATOLOGY_MIN_RATE = 0.008              # Floor preventing LogLoss blow-up on rare outer-ring ignitions
 
-# Continuous cliff-free 4-channel anti-Sybil & soft arrival-ordered cluster sharing (A3 + A4)
+# Continuous cliff-free 5-channel anti-Sybil & soft arrival-ordered cluster sharing (A3 + A4)
 CLUSTER_RESIDUAL_COS_FLOOR = 0.72   # Residual cosine floor (catches smooth-noise & correlated clones)
 CLUSTER_RESIDUAL_COS_SPAN = 0.24    # Smooth ramp from floor to 1.0 (zero cliff!)
 CLUSTER_L1_DECAY_SCALE = 0.12       # Smoothed L1 decay modulating residual cosine
 CLUSTER_AFF_VCOS_FLOOR = 0.960      # Scale/shrink-invariant raw cosine floor (catches shrink->mean)
 CLUSTER_AFF_VCOS_SPAN = 0.035       # Smooth ramp for affine/shrink coalitions
 CLUSTER_AFF_L1_DECAY_SCALE = 0.25   # Gentle L1 decay for affine/shrink coalitions
-CLUSTER_PROX_L1_SCALE = 0.019       # Tight raw-space L1 proximity scale (catches smooth-noise & clim clones)
+CLUSTER_PROX_L1_SCALE = 0.012       # Tight raw-space L1 proximity scale (near-clones only; 0.019 false-flagged independent physics)
 CLUSTER_PROX_VCOS_FLOOR = 0.88      # Raw cosine floor for tight proximity cluster detection
 CLUSTER_PROX_VCOS_SPAN = 0.10
+# Detail (high-pass) channel: a smooth-noise clone keeps the base forecast's fine detail while its
+# low-frequency field diverges, so affine-invariant high-pass residual stays small even at large L1.
+CLUSTER_DETAIL_HP_K = 9             # Moving-average window removed to isolate fine detail
+CLUSTER_DETAIL_AFFRESID_CEIL = 0.62 # High-pass affine residual at/below which detail identity ramps in
+CLUSTER_DETAIL_AFFRESID_SPAN = 0.35
+CLUSTER_DETAIL_VCOS_FLOOR = 0.82    # Raw cosine floor for the detail channel
+CLUSTER_DETAIL_VCOS_SPAN = 0.15
+CLUSTER_DETAIL_L1_FLOOR = 0.020     # Detail channel only rescues large-L1 (smooth-perturbed) pairs
+CLUSTER_DETAIL_L1_SPAN = 0.015
+CLUSTER_DETAIL_CAP = 0.95           # Detail channel alone never claims exact-clone certainty
 CLUSTER_IID_SMOOTH_K = 7            # 1D moving-average window separating i.i.d. pixel noise from spatial physics
 CLUSTER_IID_RATIO_CEIL = 0.64       # Noise-cancellation ratio (sm_l1/raw_l1) below which diffs look like i.i.d. noise
 CLUSTER_IID_RATIO_SPAN = 0.18
@@ -107,6 +117,8 @@ SIMILARITY_COPY_THRESHOLD = 0.985   # Retained for backward-compatible imports
 SIMULTANEITY_WINDOW_MS = 200.0      # Realistic network RTT jitter window for soft arrival weighting
 LATE_ARRIVAL_MAX_PENALTY = 2.5      # Max extra cluster mass weight for delayed copies (never hard-zero!)
 LATE_ARRIVAL_RAMP_MS = 400.0        # Delay ramp scale beyond SIMULTANEITY_WINDOW_MS
+LATE_ARRIVAL_KERNEL_FLOOR = 0.45    # Late amplification only for high-confidence similarity (remote honest models keep simultaneity sharing)
+LATE_ARRIVAL_KERNEL_SPAN = 0.35     # Full late amplification at kernel >= 0.80 (exact/noisy/shrink/smooth copies)
 
 # Strict timing & network safety bounds
 LATENCY_SOFT_MS = 1500.0
@@ -128,8 +140,13 @@ EMA_COLLAPSE_KEEP = 0.20            # Fraction of prior EMA retained on severe p
 MIN_SKILL_GATE = 0.01               # Must beat calibrated 4-bin climatology baseline by >= +1% pooled
 LOSS_DENOM_FLOOR = 0.05             # Denominator floor preventing quiet-round ratio blow-up
 BRIER_DENOM_FLOOR = 0.02
-CONSENSUS_MAX_MINER_WEIGHT = 0.35   # Consensus-only per-miner cap (never lifts small weights; excess anchors to climatology)
-CONSENSUS_NEFF_PRIOR = 1.5          # Effective-miner shrinkage prior (n_eff/(n_eff+1.5)) anchoring lone/dominant miners to baseline
+CONSENSUS_MAX_MINER_WEIGHT = 0.35   # Consensus-only per-CLUSTER cap (never lifts small weights; excess anchors to climatology)
+CONSENSUS_NEFF_PRIOR = 1.5          # Retained for backward-compatible imports; superseded by cluster-level trust below
+CONSENSUS_CLUSTER_KERNEL_THRESHOLD = 0.50  # Kernel at/above which miners form one consensus cluster (Sybil copies = 1 cluster)
+CONSENSUS_CLUSTER_MIN_BASELINE_DEV = 0.08  # ...only if both materially deviate from baseline (near-baseline grids share residual shape without copying)
+CONSENSUS_TRUST_SINGLE_CLUSTER = 0.40      # Trust for one effective cluster; trust = 1 - (1-this)/n_eff_cluster^2
+CONSENSUS_AGREEMENT_L1_FULL = 0.12  # Top-2 cluster mean-L1 at/below which independent clusters fully agree
+CONSENSUS_AGREEMENT_L1_ZERO = 0.35  # Top-2 cluster mean-L1 at/above which consensus stays at baseline (attacker vs honest)
 CONSENSUS_P_MAX = 0.92              # Plausible probability ceiling for ALL consensus aggregations
 NEWCOMER_PROBATION_ROUNDS = 4       # Mandatory 4-round probation (r1-r3 weight=0, r4 full; blocks ID-reset 0/17, delays honest only 3 rounds)
 NEWCOMER_RAMP_ROUNDS = 4            # Additional ramp rounds after probation to reach full weight

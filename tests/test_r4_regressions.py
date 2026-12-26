@@ -1,0 +1,222 @@
+"""Round-4 regression tests: A3 smooth-noise/detail channel, A5 Sybil-only
+consensus + honest unequal-weight consensus, A1 gate on the current snapshot.
+
+All offline, synthetic/snapshot inputs only; no network, no chain.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+from firespread.miners import (
+    CalibratedSpatioMLMiner,
+    IsotropicDiffusionMiner,
+    WindSlopePhysicsMiner,
+)
+from firespread.protocol import FireChallenge, MinerForecast, WeatherContext
+from firespread.scoring import (
+    build_consensus_grid,
+    compute_anti_copy_multipliers,
+    compute_burnable_roi_mask,
+    compute_climatology_baseline,
+    settle_round,
+)
+
+ISO = IsotropicDiffusionMiner(3, "hk_iso")
+ML = CalibratedSpatioMLMiner(1, "hk_ml")
+PHYS = WindSlopePhysicsMiner(2, "hk_phys")
+
+
+def _synthetic_challenge():
+    g0 = [[0.0] * 21 for _ in range(21)]
+    frp = [[0.0] * 21 for _ in range(21)]
+    elev = [[120.0 + 3 * x + 2 * y for x in range(21)] for y in range(21)]
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            g0[10 + dy][10 + dx] = 1.0
+            frp[10 + dy][10 + dx] = 85.0
+    wx = WeatherContext(37, 18, 28, 65, 25.4, 11.8, 10)
+    ch = FireChallenge(
+        "T", "c", "AU", -30, 140, "2026-12-24T06:00:00+00:00", 12, 21, 1.0,
+        g0, frp, elev, wx, 9, 85,
+    )
+    return ch, g0, elev
+
+
+def _smooth_noise(seed: int, amp: float) -> np.ndarray:
+    """Low-frequency random field (the round-3 smooth-noise attack shape)."""
+    small = np.random.default_rng(seed).normal(size=(5, 5))
+    yy, xx = np.mgrid[0:21, 0:21]
+    field = np.zeros((21, 21))
+    for i in range(5):
+        for j in range(5):
+            field += small[i, j] * np.exp(-(((yy - i * 5) ** 2 + (xx - j * 5) ** 2) / (2 * 4.0**2)))
+    return amp * field / np.max(np.abs(field))
+
+
+def _fc(uid: int, grid, arr: float = 50.0) -> MinerForecast:
+    return MinerForecast(
+        uid, f"hk{uid}", f"m{uid}", "x", "T", np.asarray(grid, float).tolist(),
+        50.0, "2026-12-24T06:00:00+00:00", arrival_ms=arr,
+    )
+
+
+def _total(vecs, base, arrivals=None) -> float:
+    arr = arrivals or [50.0 + 30.0 * i for i in range(len(vecs))]
+    mults = compute_anti_copy_multipliers(vecs, arr, baseline_vector=base, arrival_times_ms=arr)
+    return sum(m for m, _, _ in mults)
+
+
+def test_r4_a3_smooth_noise_coalition_near_one_without_over_penalty():
+    ch, g0, elev = _synthetic_challenge()
+    roi = compute_burnable_roi_mask(g0, elev)
+    base = compute_climatology_baseline(g0, elev)[roi]
+    iso_grid = np.array(ISO.predict_grid(ch), float)
+    v = iso_grid[roi]
+
+    # Smooth-noise amp 0.10, k=4: was total multiplier 1.478, now ~1 (one miner).
+    smooth4 = [np.clip(iso_grid + _smooth_noise(50 + i, 0.10), 0, 1)[roi] for i in range(4)]
+    assert _total(smooth4, base) <= 1.05
+    # Other seeds / bases / k=8 stay near 1, not scaling with k.
+    for seed0 in (7, 123, 999):
+        vecs = [np.clip(iso_grid + _smooth_noise(seed0 + i, 0.10), 0, 1)[roi] for i in range(4)]
+        assert _total(vecs, base) <= 1.10
+    ml_grid = np.array(ML.predict_grid(ch), float)
+    assert _total([np.clip(ml_grid + _smooth_noise(50 + i, 0.10), 0, 1)[roi] for i in range(4)], base) <= 1.10
+    smooth8 = [np.clip(iso_grid + _smooth_noise(50 + i, 0.10), 0, 1)[roi] for i in range(8)]
+    assert _total(smooth8, base) <= 1.05
+
+    # No return of over-penalty: shrink stays <= 0.87, ordinary iid clones near ~0.81-1.09,
+    # exact clones keep strict 1/k^2 total.
+    mu = float(v.mean())
+    assert _total([np.clip(mu + a * (v - mu), 0, 1) for a in (1.0, 0.85, 0.7, 0.55)], base) <= 0.87
+    iid4 = [np.clip(v + np.random.default_rng(50 + i).uniform(-0.04, 0.04, len(v)), 0, 1) for i in range(4)]
+    assert 0.75 <= _total(iid4, base) <= 1.10
+    assert abs(_total([v.copy() for _ in range(4)], base, [50, 80, 110, 140]) - 0.25) < 1e-9
+
+
+def _snapshot_rounds():
+    path = Path(__file__).resolve().parent.parent / "data" / "firespread_snapshot.json"
+    rounds = [r for r in json.load(open(path))["verified_rounds"] if not r["voided"]]
+    assert len(rounds) >= 10
+    return rounds
+
+
+def _round_challenge(r):
+    wx = WeatherContext(35, 20, 20, 90, 20, 0, 10)
+    return FireChallenge(
+        r["round_id"], "c", "AU", -30, 140, "2026-12-24T00:00:00+00:00",
+        r["horizon_hours"], 21, 1.0, r["fire_grid_t0"],
+        [[0.0] * 21 for _ in range(21)], [[100.0] * 21 for _ in range(21)], wx,
+    )
+
+
+def test_r4_a3_independent_physics_not_false_flagged_on_snapshot():
+    """Physics arriving after iso/ML keeps a healthy multiplier (no hard-zero,
+    no late-arrival punishment for moderate similarity)."""
+    rounds = _snapshot_rounds()
+    for arrivals, floor in (((50, 300, 600), 0.50), ((50, 50, 50), 0.60)):
+        ac_phys = []
+        for r in rounds:
+            ch = _round_challenge(r)
+            roi = compute_burnable_roi_mask(ch.fire_grid_t0, ch.elevation_grid)
+            base = compute_climatology_baseline(ch.fire_grid_t0, ch.elevation_grid)[roi]
+            vecs = [np.array(m.predict_grid(ch), float)[roi] for m in (ISO, ML, PHYS)]
+            mults = compute_anti_copy_multipliers(
+                vecs, list(arrivals), baseline_vector=base, arrival_times_ms=list(arrivals)
+            )
+            ac_phys.append(mults[2][0])
+        assert float(np.mean(ac_phys)) >= floor
+        assert min(ac_phys) > 0.0
+
+
+def _consensus(fcs, weights, g0, elev):
+    return np.array(build_consensus_grid(fcs, weights, fire_grid_t0=g0, elevation_grid=elev))
+
+
+def test_r4_a5_sybil_only_consensus_stays_at_baseline():
+    ch, g0, elev = _synthetic_challenge()
+    base = compute_climatology_baseline(g0, elev)
+    base_hr = int((base >= 0.18).sum())
+    ml_grid = np.array(ML.predict_grid(ch), float)
+    iso_grid = np.array(ISO.predict_grid(ch), float)
+    phys_grid = np.array(PHYS.predict_grid(ch), float)
+    honest = [_fc(1, ml_grid), _fc(2, phys_grid), _fc(3, iso_grid)]
+    all_one = lambda uid: _fc(uid, np.ones((21, 21)))  # noqa: E731
+
+    # Sybil-only (no honest miner present): was 441/441, now baseline.
+    for k in (3, 5, 10):
+        cons = _consensus([all_one(9 + i) for i in range(k)], {9 + i: 1 for i in range(k)}, g0, elev)
+        assert int((cons >= 0.18).sum()) <= base_hr
+        assert np.allclose(cons, base, atol=5e-5)
+
+    # No regression: lone all-ones, dominant attacker, 3 Sybil + 2 honest, newcomer.
+    assert int((_consensus([all_one(9)], {9: 1}, g0, elev) >= 0.18).sum()) <= 25
+    for w_atk in (0.25, 0.5, 0.9, 0.99):
+        cons = _consensus([honest[0], all_one(9)], {1: 1 - w_atk, 9: w_atk}, g0, elev)
+        assert int((cons >= 0.18).sum()) <= base_hr
+    cons = _consensus(
+        [honest[0], honest[2]] + [all_one(9 + i) for i in range(3)],
+        {1: 1, 3: 1, 9: 1, 10: 1, 11: 1}, g0, elev,
+    )
+    assert int((cons >= 0.18).sum()) <= 17
+    cons = _consensus([honest[0], all_one(9)], {1: 1, 9: 0}, g0, elev)
+    assert int((cons >= 0.18).sum()) <= base_hr + 8  # newcomer weight 0 contributes nothing
+
+
+def test_r4_a5_honest_unequal_weights_move_consensus_off_baseline():
+    ch, g0, elev = _synthetic_challenge()
+    base = compute_climatology_baseline(g0, elev)
+    honest = [
+        _fc(1, np.array(ML.predict_grid(ch), float)),
+        _fc(2, np.array(PHYS.predict_grid(ch), float)),
+        _fc(3, np.array(ISO.predict_grid(ch), float)),
+    ]
+    # Unequal reputation 0.6/0.3/0.1 was exactly baseline; now miners move the map.
+    cons = _consensus(honest, {1: 0.6, 2: 0.3, 3: 0.1}, g0, elev)
+    assert not np.allclose(cons, base, atol=5e-5)
+    assert float(np.abs(cons - base).mean()) > 0.002
+    # Equal-weight honest trio still drives the map (positive control).
+    cons_eq = _consensus(honest, {1: 1, 2: 1, 3: 1}, g0, elev)
+    assert float(np.abs(cons_eq - base).mean()) > 0.002
+    assert int((cons_eq >= 0.18).sum()) <= 30
+
+
+def test_r4_a1_gate_rejects_distbin_climatology_and_copy_baseline_on_snapshot():
+    """Distance-bin table, 2-constant climatology and copying the baseline earn
+    zero on the current snapshot (pooled skill below the +1% gate)."""
+    rounds = _snapshot_rounds()
+
+    def dist_grid(g0):
+        fire = np.argwhere(np.asarray(g0, float) > 0)
+        return np.array(
+            [[min(math.hypot(x - fx, y - fy) for fy, fx in fire) for x in range(21)] for y in range(21)]
+        )
+
+    strategies = {
+        "distbin": lambda g0, ch: np.where(
+            dist_grid(g0) == 0, 0.341,
+            np.where(dist_grid(g0) <= 1.5, 0.265, np.where(dist_grid(g0) <= 3, 0.029, 0.0034)),
+        ),
+        "clim2": lambda g0, ch: np.where(np.asarray(g0, float) > 0, 0.30, 0.04),
+        "copy_baseline": lambda g0, ch: compute_climatology_baseline(ch.fire_grid_t0, ch.elevation_grid),
+    }
+    for name, fn in strategies.items():
+        ema, pooled, counts, scores = {}, {}, {}, []
+        for r in rounds:
+            ch = _round_challenge(r)
+            f = _fc(1, fn(r["fire_grid_t0"], ch))
+            f.round_id = r["round_id"]
+            s, ema = settle_round(
+                ch, [f], r["ground_truth_grid_t1"], "2026-12-24T18:00:00+00:00",
+                ema, pooled_stats=pooled, miner_round_counts=counts, expected_uids=[1],
+            )
+            scores.append(s.miner_scores[0].final_round_score)
+        pooled_skill = pooled[1]["proper_gain_sum"] / pooled[1]["base_proper_sum"]
+        assert pooled_skill < 0.01, f"{name} pooled skill {pooled_skill} passed gate"
+        assert sum(x > 0 for x in scores) == 0, f"{name} earned score>0"
+        assert ema[1] == 0.0, f"{name} earned EMA"

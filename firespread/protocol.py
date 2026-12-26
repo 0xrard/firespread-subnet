@@ -10,6 +10,25 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 
+def format_utc_z(value: datetime | str) -> str:
+    """Normalize a UTC timestamp to the single snapshot format ``...Z`` (D4).
+
+    Idempotent: ``...Z``, ``...+00:00`` and even a legacy ``...ZZ`` all map to
+    exactly one trailing ``Z`` for the same instant; naive datetimes are
+    assumed UTC. Fractional seconds are preserved when present.
+    """
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).strip()
+        while text.endswith("ZZ"):
+            text = text[:-1]
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
 def generate_round_id(
     cluster_id: str,
     t0_dt: datetime,
@@ -329,8 +348,8 @@ class RoundSettlement:
             "location_name": self.location_name or self.region,
             "center_lat": round(self.center_lat, 5),
             "center_lon": round(self.center_lon, 5),
-            "t0_utc": self.t0_utc,
-            "t1_utc": self.t1_utc,
+            "t0_utc": format_utc_z(self.t0_utc),
+            "t1_utc": format_utc_z(self.t1_utc),
             "horizon_hours": round(self.horizon_hours, 2),
             "voided": self.voided,
             "void_reason": self.void_reason,
