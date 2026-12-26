@@ -146,6 +146,8 @@ export default function FireSpreadDashboard() {
   const [auditReveal, setAuditReveal] = useState<number>(85);
   const [show24hWeather, setShow24hWeather] = useState(false);
   const [showFireList, setShowFireList] = useState(false);
+  const [showChainDetails, setShowChainDetails] = useState(false);
+  const [showAllRounds, setShowAllRounds] = useState(false);
   const [fireSheetOpen, setFireSheetOpen] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
@@ -888,186 +890,251 @@ export default function FireSpreadDashboard() {
           )}
         </main>
       ) : (
-        /* TAB 2: Bittensor Subnet Engine (Judge & Technical Deep Dive) */
-        <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 p-4 sm:p-6">
-          {/* Subnet Summary Strip */}
-          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
-              <div className="text-xs text-zinc-400">Bittensor Testnet Subnet</div>
-              <div className="mt-1 text-2xl font-bold text-emerald-300">
-                NetUID #{st.netuid ?? 781}
+        /* TAB 2: Clean, Scannable AI Network Overview */
+        <main className="mx-auto flex w-full max-w-[960px] flex-1 flex-col gap-4 p-3 sm:gap-5 sm:p-6">
+          {/* 1. Unified Compact Network Status Card */}
+          <section className="rounded-2xl border border-white/10 bg-[#11141c] p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-emerald-400" />
+                <span className="text-sm font-bold text-white">
+                  Bittensor Subnet · NetUID #{st.netuid ?? 781}
+                </span>
               </div>
-              <div className="mt-1 font-mono text-[11px] text-zinc-400">
-                {st.last_weights_tx ? `CommitWeights: ${st.last_weights_tx}` : "StartCall Active"}
-              </div>
+              <button
+                type="button"
+                onClick={() => setShowChainDetails((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:text-white cursor-pointer"
+              >
+                {showChainDetails ? "Hide details" : "On-chain details"}
+                {showChainDetails ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
             </div>
-            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
-              <div className="text-xs text-zinc-400">NASA VIIRS Detections (7d)</div>
-              <div className="mt-1 text-2xl font-bold text-white">
-                {st.total_detections_7d.toLocaleString()}
-              </div>
-              <div className="mt-1 text-[11px] text-zinc-400">
-                {st.detections_24h.toLocaleString()} in last 24h · NOAA-20/21
-              </div>
-            </div>
-            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
-              <div className="text-xs text-zinc-400">Verified Satellite Rounds</div>
-              <div className="mt-1 text-2xl font-bold text-white">{nonVoidRounds.length}</div>
-              <div className="mt-1 text-[11px] text-zinc-400">
-                {snapshot.verified_rounds.length - nonVoidRounds.length} cloud/static{" "}
-                {snapshot.verified_rounds.length - nonVoidRounds.length === 1 ? "round" : "rounds"} safely voided
-              </div>
-            </div>
-            <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
-              <div className="text-xs text-zinc-400">Live Data Pipeline</div>
-              <div className="mt-1 text-lg font-bold text-white">
-                {dataSource === "supabase" ? "Supabase Live" : "NASA Snapshot"}
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-zinc-400">
-                Block #{st.current_block?.toLocaleString() ?? "—"}
-              </div>
-            </div>
-          </div>
 
-          {/* Miner Leaderboard */}
-          <section className="rounded-2xl border border-white/10 bg-[#11141c] p-5">
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-bold text-white">
-                  Competing AI Miners — Scored Against NASA Satellite Ground Truth
-                </h2>
-                <p className="text-xs text-zinc-400">
-                  Strictly proper scoring (0.6 Brier + 0.4 LogLoss/ln2) · Anti-Static Gate · Anti-Copycat · 1/k² Sybil Dilution
+            {/* 3 Clean Headline Metrics */}
+            <div className="mt-4 grid grid-cols-3 divide-x divide-white/8 border-t border-white/8 pt-3.5 text-center">
+              <div className="px-1">
+                <div className="text-lg font-bold text-white sm:text-2xl">
+                  {snapshot.miner_leaderboard.length}
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-400">AI Models</div>
+              </div>
+              <div className="px-1">
+                <div className="text-lg font-bold text-emerald-300 sm:text-2xl">
+                  {nonVoidRounds.length}
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-400">NASA Checks</div>
+              </div>
+              <div className="px-1">
+                <div className="text-lg font-bold text-white sm:text-2xl">
+                  {st.detections_24h.toLocaleString()}
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-400">Hotspots (24h)</div>
+              </div>
+            </div>
+
+            {/* Expandable Technical & On-Chain Receipts for Judges */}
+            {showChainDetails && (
+              <div className="mt-4 space-y-2 rounded-xl bg-zinc-900/80 p-3.5 text-[11px] text-zinc-300">
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  <div>
+                    <span className="text-zinc-500">Latest Weights TX: </span>
+                    <span className="font-mono text-emerald-300">
+                      {st.last_weights_tx ?? "StartCall Active"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500">Testnet Block: </span>
+                    <span className="font-mono text-zinc-200">
+                      #{st.current_block?.toLocaleString() ?? "—"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500">NASA VIIRS (7d): </span>
+                    <span className="text-zinc-200">
+                      {st.total_detections_7d.toLocaleString()} detections (NOAA-20/21)
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-zinc-500">Cloud Safety: </span>
+                    <span className="text-zinc-200">
+                      {snapshot.verified_rounds.length - nonVoidRounds.length} occluded{" "}
+                      {snapshot.verified_rounds.length - nonVoidRounds.length === 1 ? "round" : "rounds"} voided
+                    </span>
+                  </div>
+                </div>
+                <p className="border-t border-white/8 pt-2 text-[10.5px] leading-relaxed text-zinc-400">
+                  Scoring: 0.60 Brier + 0.40 LogLoss/ln2 · Anti-Static Gate (&ge;+1%) · Anti-Copycat · 1/k² Sybil Dilution · Copernicus 90m DEM Ocean Mask.
                 </p>
               </div>
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300">
-                <ShieldCheck className="h-3.5 w-3.5" /> Lazy Adversary Auto-Zeroed
+            )}
+          </section>
+
+          {/* 2. Clean Card-Based AI Model Rankings (Zero Horizontal Scroll!) */}
+          <section className="rounded-2xl border border-white/10 bg-[#11141c] p-4 sm:p-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-white sm:text-base">AI Model Rankings</h2>
+                <p className="text-[11px] text-zinc-400">
+                  Ranked automatically by accuracy against real NASA satellite passes
+                </p>
+              </div>
+              <span className="hidden items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 sm:inline-flex">
+                <ShieldCheck className="h-3.5 w-3.5" /> Cheaters auto-zeroed
               </span>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-zinc-400">
-                    <th className="pb-2.5 pr-4">UID / Miner</th>
-                    <th className="pb-2.5 pr-4">Architecture</th>
-                    <th className="pb-2.5 pr-4">Brier Score</th>
-                    <th className="pb-2.5 pr-4">Skill vs Static</th>
-                    <th className="pb-2.5">Yuma Weight</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/6">
-                  {snapshot.miner_leaderboard.map((m) => {
-                    const eliminated = m.normalized_weight <= 0.0001;
-                    return (
-                      <tr key={m.uid}>
-                        <td className="py-3 pr-4">
-                          <div className="flex items-center gap-2">
-                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
-                              UID {m.uid}
+            <div className="flex flex-col divide-y divide-white/8">
+              {snapshot.miner_leaderboard.map((m, idx) => {
+                const eliminated = m.normalized_weight <= 0.0001;
+                const weightPct = Math.min(100, m.normalized_weight * 100);
+                return (
+                  <div key={m.uid} className="py-3 first:pt-1 last:pb-1">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                            #{idx + 1} · UID {m.uid}
+                          </span>
+                          <span className="text-xs font-semibold text-white sm:text-sm">
+                            {m.miner_name}
+                          </span>
+                          {eliminated && (
+                            <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-300">
+                              Eliminated
                             </span>
-                            <span className="font-semibold text-white">{m.miner_name}</span>
-                            {eliminated && (
-                              <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[10px] font-semibold text-red-300">
-                                Eliminated
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="py-3 pr-4 text-zinc-300">{m.model_family}</td>
-                        <td className="py-3 pr-4 font-mono text-zinc-200">{m.avg_brier.toFixed(4)}</td>
-                        <td
-                          className={`py-3 pr-4 font-mono font-semibold ${
+                          )}
+                        </div>
+                        <p className="mt-1 truncate text-[11px] text-zinc-400">{m.model_family}</p>
+                      </div>
+
+                      <div className="shrink-0 text-right">
+                        <div
+                          className={`font-mono text-sm font-bold sm:text-base ${
+                            eliminated ? "text-red-400" : "text-white"
+                          }`}
+                        >
+                          {weightPct.toFixed(1)}%
+                        </div>
+                        <div
+                          className={`font-mono text-[11px] font-medium ${
                             m.avg_skill_vs_static > 0 ? "text-emerald-300" : "text-red-400"
                           }`}
                         >
                           {m.avg_skill_vs_static >= 0 ? "+" : ""}
-                          {(m.avg_skill_vs_static * 100).toFixed(1)}%
-                        </td>
-                        <td className="py-3">
-                          <div className="flex items-center gap-2.5">
-                            <div className="h-1.5 w-24 overflow-hidden rounded-full bg-zinc-800">
-                              <div
-                                className={`h-full rounded-full ${eliminated ? "bg-red-500" : "bg-orange-500"}`}
-                                style={{ width: `${Math.min(100, m.normalized_weight * 100)}%` }}
-                              />
-                            </div>
-                            <span className="font-mono font-semibold text-white">
-                              {(m.normalized_weight * 100).toFixed(1)}%
-                            </span>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          {(m.avg_skill_vs_static * 100).toFixed(1)}% vs static
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Clean Weight Bar + Subtle Brier Footnote */}
+                    <div className="mt-2 flex items-center gap-3">
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-800/90">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            eliminated ? "bg-red-500" : idx === 0 ? "bg-emerald-400" : "bg-orange-400"
+                          }`}
+                          style={{ width: `${Math.max(eliminated ? 0 : 4, weightPct)}%` }}
+                        />
+                      </div>
+                      <span className="shrink-0 font-mono text-[10px] text-zinc-500">
+                        Brier {m.avg_brier.toFixed(4)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </section>
 
-          {/* Verified Satellite Settlement Table */}
-          <section className="rounded-2xl border border-white/10 bg-[#11141c] p-5">
-            <h2 className="mb-3 text-base font-bold text-white">
-              Verified Satellite Settlement Log
-            </h2>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-white/10 text-[11px] uppercase tracking-wider text-zinc-400">
-                    <th className="pb-2 pr-3">Location</th>
-                    <th className="pb-2 pr-3">Gap</th>
-                    <th className="pb-2 pr-3">Static Brier</th>
-                    <th className="pb-2 pr-3">Consensus Brier</th>
-                    <th className="pb-2 pr-3">Accuracy Gain</th>
-                    <th className="pb-2 text-right">Map Proof</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/6">
-                  {snapshot.verified_rounds.map((r) => (
-                    <tr key={r.round_id}>
-                      <td className="py-2.5 pr-3">
-                        <div className="font-medium text-white">{r.location_name || r.region}</div>
-                      </td>
-                      <td className="py-2.5 pr-3 font-mono text-zinc-400">{r.horizon_hours.toFixed(0)}h</td>
-                      <td className="py-2.5 pr-3 font-mono text-zinc-400">
-                        {r.voided ? "—" : r.static_baseline_brier.toFixed(4)}
-                      </td>
-                      <td
-                        className={`py-2.5 pr-3 font-mono ${
-                          r.voided ? "text-zinc-500" : "text-emerald-300"
-                        }`}
-                      >
-                        {r.voided ? "VOIDED" : r.consensus_brier.toFixed(4)}
-                      </td>
-                      <td
-                        className={`py-2.5 pr-3 font-mono font-semibold ${
-                          r.voided
-                            ? "font-normal text-zinc-400"
-                            : r.consensus_skill_vs_static >= 0
-                            ? "text-emerald-300"
-                            : "text-amber-300"
-                        }`}
-                      >
+          {/* 3. Clean Compact Recent NASA Checks (Top 5 + Show All Toggle) */}
+          <section className="rounded-2xl border border-white/10 bg-[#11141c] p-4 sm:p-5">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-white sm:text-base">Recent NASA Checks</h2>
+                <p className="text-[11px] text-zinc-400">
+                  Tap any verified fire to inspect the before/after proof on the map
+                </p>
+              </div>
+              <span className="rounded-full bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-400">
+                {snapshot.verified_rounds.length} total
+              </span>
+            </div>
+
+            <div className="flex flex-col divide-y divide-white/8">
+              {(showAllRounds ? snapshot.verified_rounds : snapshot.verified_rounds.slice(0, 5)).map((r) => {
+                const positive = !r.voided && r.consensus_skill_vs_static >= 0;
+                return (
+                  <div
+                    key={r.round_id}
+                    className="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-white sm:text-sm">
+                        {r.location_name || r.region}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-zinc-400">
                         {r.voided
-                          ? r.void_reason
-                          : `${r.consensus_skill_vs_static >= 0 ? "+" : ""}${(r.consensus_skill_vs_static * 100).toFixed(1)}%`}
-                      </td>
-                      <td className="py-2.5 text-right">
-                        {!r.voided && (
+                          ? `Skipped · ${r.void_reason}`
+                          : `Checked ${r.horizon_hours.toFixed(0)}h later · Brier ${r.consensus_brier.toFixed(3)}`}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      {r.voided ? (
+                        <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-400">
+                          Voided
+                        </span>
+                      ) : (
+                        <>
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                              positive
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : "bg-amber-500/15 text-amber-300"
+                            }`}
+                          >
+                            {positive ? "+" : ""}
+                            {(r.consensus_skill_vs_static * 100).toFixed(0)}%
+                          </span>
                           <button
                             type="button"
-                            onClick={() => handleInspectAuditOnMap(r)}
-                            className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-medium text-white transition hover:bg-white/20 cursor-pointer"
+                            onClick={() => {
+                              handleInspectAuditOnMap(r);
+                              window.scrollTo({ top: 0, behavior: "smooth" });
+                            }}
+                            className="rounded-full bg-white px-2.5 py-1 text-[11px] font-semibold text-zinc-950 transition hover:bg-zinc-200 cursor-pointer"
                           >
-                            View Proof
+                            Proof
                           </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
+
+            {snapshot.verified_rounds.length > 5 && (
+              <button
+                type="button"
+                onClick={() => setShowAllRounds((v) => !v)}
+                className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-xl border border-white/8 bg-zinc-900/70 py-2 text-xs font-medium text-zinc-300 transition hover:bg-zinc-800 hover:text-white cursor-pointer"
+              >
+                {showAllRounds
+                  ? "Show fewer checks"
+                  : `Show all ${snapshot.verified_rounds.length} NASA checks`}
+                {showAllRounds ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
           </section>
         </main>
       )}
