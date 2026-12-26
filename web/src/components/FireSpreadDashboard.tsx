@@ -148,6 +148,7 @@ export default function FireSpreadDashboard() {
   const [showFireList, setShowFireList] = useState(false);
   const [showChainDetails, setShowChainDetails] = useState(false);
   const [checksPage, setChecksPage] = useState(1);
+  const [checksSort, setChecksSort] = useState<"newest" | "best" | "lowest">("newest");
   const [fireSheetOpen, setFireSheetOpen] = useState(false);
   const [sheetDragY, setSheetDragY] = useState(0);
   const dragStartYRef = useRef<number | null>(null);
@@ -1054,24 +1055,57 @@ export default function FireSpreadDashboard() {
           {/* 3. Clean Paginated Recent NASA Checks (5 per page — zero endless scroll!) */}
           {(() => {
             const perPage = 5;
-            const totalChecks = snapshot.verified_rounds.length;
+            const sortedChecks = [...snapshot.verified_rounds].sort((a, b) => {
+              if (checksSort === "newest") return 0;
+              if (a.voided !== b.voided) return a.voided ? 1 : -1;
+              if (checksSort === "best") {
+                return b.consensus_skill_vs_static - a.consensus_skill_vs_static;
+              }
+              return a.consensus_skill_vs_static - b.consensus_skill_vs_static;
+            });
+            const totalChecks = sortedChecks.length;
             const totalPages = Math.max(1, Math.ceil(totalChecks / perPage));
             const safePage = Math.min(checksPage, totalPages);
             const startIdx = (safePage - 1) * perPage;
-            const pageItems = snapshot.verified_rounds.slice(startIdx, startIdx + perPage);
+            const pageItems = sortedChecks.slice(startIdx, startIdx + perPage);
+
+            const sortLabel =
+              checksSort === "newest"
+                ? "Newest ⇅"
+                : checksSort === "best"
+                ? "Best ↓"
+                : "Lowest ↑";
+
+            const handleCycleSort = () => {
+              setChecksSort((prev) =>
+                prev === "newest" ? "best" : prev === "best" ? "lowest" : "newest"
+              );
+              setChecksPage(1);
+            };
 
             return (
               <section className="rounded-2xl border border-white/10 bg-[#11141c] p-4 sm:p-5">
                 <div className="mb-3 flex items-center justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <h2 className="text-sm font-bold text-white sm:text-base">Recent NASA Checks</h2>
                     <p className="text-[11px] text-zinc-400">
-                      Tap any verified fire to inspect the before/after proof on the map
+                      {totalChecks} checks · Tap Proof to inspect on map
                     </p>
                   </div>
-                  <span className="shrink-0 rounded-full bg-zinc-900 px-2.5 py-1 text-[11px] text-zinc-400">
-                    {totalChecks} total
-                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCycleSort}
+                    title="Cycle sort order: Newest, Best accuracy, Lowest accuracy"
+                    className={`shrink-0 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                      checksSort === "newest"
+                        ? "border-white/10 bg-zinc-900 text-zinc-300 hover:text-white"
+                        : checksSort === "best"
+                        ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                        : "border-amber-500/30 bg-amber-500/15 text-amber-300"
+                    }`}
+                  >
+                    {sortLabel}
+                  </button>
                 </div>
 
                 <div className="flex flex-col divide-y divide-white/8">
