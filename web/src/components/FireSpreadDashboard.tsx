@@ -239,6 +239,9 @@ export default function FireSpreadDashboard() {
   }, []);
 
   useEffect(() => {
+    if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+      setShowFireList(true);
+    }
     fetchLatest(true);
     const timer = setInterval(() => {
       fetchLatest(false);
@@ -297,16 +300,18 @@ export default function FireSpreadDashboard() {
     <div className="flex min-h-screen flex-col bg-[#090b10] text-zinc-100">
       {/* Minimal Single-Row Header */}
       <header className="sticky top-0 z-30 border-b border-white/8 bg-[#090b10]/90 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-[1520px] items-center justify-between gap-2 px-3 py-2.5 sm:px-5">
+        <div className="mx-auto flex max-w-[1520px] items-center justify-between gap-1.5 px-2.5 py-2 sm:gap-2 sm:px-5 sm:py-2.5">
           {/* Brand */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <img
               src="/logo.jpg"
               alt="FireSpread"
-              className="h-8 w-8 rounded-lg object-cover ring-1 ring-white/15"
+              className="h-7 w-7 shrink-0 rounded-lg object-cover ring-1 ring-white/15 sm:h-8 sm:w-8"
             />
             <div className="leading-tight">
-              <h1 className="text-sm font-bold tracking-tight text-white sm:text-base">FireSpread</h1>
+              <h1 className="whitespace-nowrap text-[13px] font-bold tracking-tight text-white sm:text-base">
+                FireSpread
+              </h1>
               <span className="hidden text-[11px] text-zinc-400 sm:inline">
                 Australia · NASA Satellite Fire Forecast
               </span>
@@ -314,35 +319,35 @@ export default function FireSpreadDashboard() {
           </div>
 
           {/* 2 Simple Human Tabs */}
-          <nav className="flex items-center rounded-full border border-white/10 bg-zinc-900/90 p-0.5 text-xs">
+          <nav className="flex shrink-0 items-center rounded-full border border-white/10 bg-zinc-900/90 p-0.5 text-[11px] sm:text-xs">
             <button
               type="button"
               onClick={() => setMainTab("map")}
-              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 font-medium transition cursor-pointer ${
+              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition sm:gap-1.5 sm:px-3 sm:py-1.5 cursor-pointer ${
                 mainTab === "map" ? "bg-white text-zinc-950" : "text-zinc-400 hover:text-white"
               }`}
             >
-              <Compass className="h-3.5 w-3.5" />
+              <Compass className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
               Fire Map
             </button>
             <button
               type="button"
               onClick={() => setMainTab("engine")}
-              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 font-medium transition cursor-pointer ${
+              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition sm:gap-1.5 sm:px-3 sm:py-1.5 cursor-pointer ${
                 mainTab === "engine" ? "bg-white text-zinc-950" : "text-zinc-400 hover:text-white"
               }`}
             >
-              <Activity className="h-3.5 w-3.5" />
+              <Activity className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
               AI Network
             </button>
           </nav>
 
           {/* Compact Live NetUID Pill */}
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={() => setMainTab("engine")}
-              className="hidden items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-950/30 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-950/60 sm:flex cursor-pointer"
+              className="hidden items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-500/25 bg-emerald-950/30 px-2.5 py-1.5 text-[11px] font-medium text-emerald-300 transition hover:bg-emerald-950/60 sm:flex cursor-pointer"
               title="Inspect Bittensor Testnet NetUID 781 metrics"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
@@ -429,11 +434,21 @@ export default function FireSpreadDashboard() {
                   </span>
                 )}
 
-                {mapMode === "audit" && selectedAudit && (
-                  <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-semibold text-emerald-300">
-                    ✓ +{Math.round(selectedAudit.consensus_skill_vs_static * 100)}% vs static (N={nonVoidRounds.length} passes)
-                  </span>
-                )}
+                {mapMode === "audit" && selectedAudit && (() => {
+                  const pct = Math.round(selectedAudit.consensus_skill_vs_static * 100);
+                  const positive = pct >= 0;
+                  return (
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                        positive
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-amber-500/15 text-amber-300"
+                      }`}
+                    >
+                      {positive ? `✓ +${pct}%` : `${pct}%`} vs static (N={nonVoidRounds.length} passes)
+                    </span>
+                  );
+                })()}
               </div>
 
               {/* Row 2A (Live Mode): Inline AI Model Switcher right under the map so you watch the contour morph! */}
@@ -599,8 +614,15 @@ export default function FireSpreadDashboard() {
                                 Checked {vr.horizon_hours.toFixed(0)}h later by NASA
                               </div>
                             </div>
-                            <span className="shrink-0 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300">
-                              +{Math.round(vr.consensus_skill_vs_static * 100)}%
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                                vr.consensus_skill_vs_static >= 0
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : "bg-amber-500/15 text-amber-300"
+                              }`}
+                            >
+                              {vr.consensus_skill_vs_static >= 0 ? "+" : ""}
+                              {Math.round(vr.consensus_skill_vs_static * 100)}%
                             </span>
                           </button>
                         );
@@ -820,8 +842,15 @@ export default function FireSpreadDashboard() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <h3 className="text-base font-bold text-white">Verified by NASA</h3>
-                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                            +{Math.round(selectedAudit.consensus_skill_vs_static * 100)}% skill
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                              selectedAudit.consensus_skill_vs_static >= 0
+                                ? "bg-emerald-500/15 text-emerald-300"
+                                : "bg-amber-500/15 text-amber-300"
+                            }`}
+                          >
+                            {selectedAudit.consensus_skill_vs_static >= 0 ? "+" : ""}
+                            {Math.round(selectedAudit.consensus_skill_vs_static * 100)}% skill
                           </span>
                         </div>
                         <p className="text-[11px] text-zinc-400">
@@ -883,9 +912,10 @@ export default function FireSpreadDashboard() {
             </div>
             <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
               <div className="text-xs text-zinc-400">Verified Satellite Rounds</div>
-              <div className="mt-1 text-2xl font-bold text-white">{st.verified_rounds_count}</div>
+              <div className="mt-1 text-2xl font-bold text-white">{nonVoidRounds.length}</div>
               <div className="mt-1 text-[11px] text-zinc-400">
-                {st.voided_cloud_rounds} cloud/static rounds safely voided
+                {snapshot.verified_rounds.length - nonVoidRounds.length} cloud/static{" "}
+                {snapshot.verified_rounds.length - nonVoidRounds.length === 1 ? "round" : "rounds"} safely voided
               </div>
             </div>
             <div className="rounded-2xl border border-white/10 bg-[#11141c] p-4">
@@ -1002,10 +1032,22 @@ export default function FireSpreadDashboard() {
                       <td className="py-2.5 pr-3 font-mono text-zinc-400">
                         {r.voided ? "—" : r.static_baseline_brier.toFixed(4)}
                       </td>
-                      <td className="py-2.5 pr-3 font-mono text-emerald-300">
+                      <td
+                        className={`py-2.5 pr-3 font-mono ${
+                          r.voided ? "text-zinc-500" : "text-emerald-300"
+                        }`}
+                      >
                         {r.voided ? "VOIDED" : r.consensus_brier.toFixed(4)}
                       </td>
-                      <td className="py-2.5 pr-3 font-mono font-semibold text-emerald-300">
+                      <td
+                        className={`py-2.5 pr-3 font-mono font-semibold ${
+                          r.voided
+                            ? "font-normal text-zinc-400"
+                            : r.consensus_skill_vs_static >= 0
+                            ? "text-emerald-300"
+                            : "text-amber-300"
+                        }`}
+                      >
                         {r.voided
                           ? r.void_reason
                           : `${r.consensus_skill_vs_static >= 0 ? "+" : ""}${(r.consensus_skill_vs_static * 100).toFixed(1)}%`}

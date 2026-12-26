@@ -19,6 +19,12 @@ export async function loadFireSpreadData(): Promise<{
       ]);
 
       if (statusRes.data && liveRes.data && liveRes.data.length > 0) {
+        const verifiedRounds = (roundsRes.data || []).map(
+          (r: { payload: unknown }) => r.payload
+        ) as FireSpreadSnapshot["verified_rounds"];
+        const validRoundsCount = verifiedRounds.filter((r) => !r.voided).length;
+        const voidedRoundsCount = verifiedRounds.filter((r) => r.voided).length;
+
         const snapshot: FireSpreadSnapshot = {
           generated_at_utc: statusRes.data.updated_at,
           subnet_status: {
@@ -33,12 +39,12 @@ export async function loadFireSpreadData(): Promise<{
             detections_24h: statusRes.data.detections_24h,
             latest_satellite_utc: statusRes.data.updated_at,
             active_clusters_count: statusRes.data.active_clusters_count,
-            verified_rounds_count: statusRes.data.verified_rounds_count,
-            voided_cloud_rounds: 0,
+            verified_rounds_count: validRoundsCount || statusRes.data.verified_rounds_count,
+            voided_cloud_rounds: voidedRoundsCount,
           },
           miner_leaderboard: lbRes.data || [],
           live_forecasts: liveRes.data.map((r: { payload: unknown }) => r.payload) as FireSpreadSnapshot["live_forecasts"],
-          verified_rounds: (roundsRes.data || []).map((r: { payload: unknown }) => r.payload) as FireSpreadSnapshot["verified_rounds"],
+          verified_rounds: verifiedRounds,
         };
         return { data: snapshot, source: "supabase" };
       }

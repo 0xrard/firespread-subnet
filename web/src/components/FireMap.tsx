@@ -753,7 +753,7 @@ export default function FireMap({
 
         const sub1 = document.createElement("div");
         sub1.className = "text-[10.5px] font-medium text-zinc-100";
-        sub1.textContent = mapMode === "live" ? "Estimated fire area ·" : "Actual NASA burn ·";
+        sub1.textContent = mapMode === "live" ? "Estimated fire area" : "Actual NASA burn";
 
         const sub2 = document.createElement("div");
         sub2.className = "text-[10.5px] font-medium text-zinc-100";
@@ -905,12 +905,12 @@ export default function FireMap({
       <div ref={containerRef} className="h-full w-full" />
 
       {/* Minimal Top Overlay Bar */}
-      <div className="pointer-events-none absolute left-3 right-3 top-3 flex items-start justify-between gap-2">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+      <div className="pointer-events-none absolute left-2.5 right-2.5 top-2.5 flex items-start justify-between gap-1.5 sm:left-3 sm:right-3 sm:top-3 sm:gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1 sm:gap-1.5">
           <button
             type="button"
             onClick={handleResetOverview}
-            className={`rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition cursor-pointer ${
+            className={`whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition sm:px-3 sm:py-1.5 sm:text-xs cursor-pointer ${
               viewMode === "australia"
                 ? "border-white bg-white text-zinc-950"
                 : "border-white/15 bg-zinc-950/80 text-zinc-100 hover:bg-zinc-900"
@@ -922,7 +922,7 @@ export default function FireMap({
             <button
               type="button"
               onClick={handleContextZoom}
-              className={`rounded-full border px-3 py-1.5 text-xs font-medium backdrop-blur-md transition cursor-pointer ${
+              className={`whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition sm:px-3 sm:py-1.5 sm:text-xs cursor-pointer ${
                 viewMode === "region"
                   ? "border-orange-400/70 bg-orange-500/20 text-orange-200 hover:bg-orange-500/30"
                   : viewMode === "australia"
@@ -936,11 +936,11 @@ export default function FireMap({
         </div>
 
         {/* Clean Smooth Contour vs 1km Grid Switch */}
-        <div className="pointer-events-auto flex items-center rounded-full border border-white/15 bg-zinc-950/80 p-0.5 text-[11px] backdrop-blur-md">
+        <div className="pointer-events-auto flex shrink-0 items-center rounded-full border border-white/15 bg-zinc-950/80 p-0.5 text-[10.5px] backdrop-blur-md sm:text-[11px]">
           <button
             type="button"
             onClick={() => onToggleVisualStyle("smooth")}
-            className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
+            className={`whitespace-nowrap rounded-full px-2 py-1 font-medium transition sm:px-2.5 cursor-pointer ${
               visualStyle === "smooth" ? "bg-white text-zinc-950" : "text-zinc-300 hover:text-white"
             }`}
           >
@@ -949,7 +949,7 @@ export default function FireMap({
           <button
             type="button"
             onClick={() => onToggleVisualStyle("grid")}
-            className={`rounded-full px-2.5 py-1 font-medium transition cursor-pointer ${
+            className={`whitespace-nowrap rounded-full px-2 py-1 font-medium transition sm:px-2.5 cursor-pointer ${
               visualStyle === "grid" ? "bg-white text-zinc-950" : "text-zinc-300 hover:text-white"
             }`}
           >
