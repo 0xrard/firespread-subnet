@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo.jpg" alt="FireSpread Logo" width="128" />
+  <img src="docs/logo.png" alt="FireSpread Logo" width="128" />
 </p>
 
 # FireSpread — Decentralized Wildfire Spread Forecasting Subnet on Bittensor

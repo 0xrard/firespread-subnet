@@ -553,9 +553,9 @@ export default function FireSpreadDashboard() {
           {/* Brand */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
             <img
-              src="/logo.jpg"
+              src="/logo.png"
               alt="FireSpread"
-              className="h-7 w-7 shrink-0 rounded-lg object-cover ring-1 ring-white/15 sm:h-8 sm:w-8"
+              className="h-8 w-8 shrink-0 object-contain sm:h-9 sm:w-9"
             />
             <div className="leading-tight">
               <h1 className="whitespace-nowrap text-[13px] font-bold tracking-tight text-white sm:text-base lg:text-lg">
