@@ -782,11 +782,14 @@ export default function FireMap({
         el.appendChild(badge);
         el.appendChild(textWrap);
       } else if (viewMode === "australia") {
-        // Clean continent-wide circular flame/shield pins (prevents nearby labels from piling on top of each other)
+        // Outer MapLibre marker element stays transform-free so scaling NEVER shifts geographic coordinates!
         const placeName = item.location_name || item.region;
         el.title = placeName;
         el.setAttribute("aria-label", `Inspect fire near ${placeName}`);
-        el.className = `flex h-7 w-7 items-center justify-center rounded-full border-2 shadow-lg transition-transform hover:scale-115 cursor-pointer ${
+        el.className = "group flex h-8 w-8 items-center justify-center cursor-pointer";
+
+        const pin = document.createElement("span");
+        pin.className = `flex h-7 w-7 items-center justify-center rounded-full border-2 shadow-lg transition-transform duration-150 group-hover:scale-115 ${
           mapMode === "audit"
             ? isSelected
               ? "border-white bg-emerald-500 text-zinc-950 scale-110"
@@ -795,15 +798,19 @@ export default function FireMap({
             ? "border-white bg-red-600 text-white scale-110"
             : "border-zinc-950 bg-red-600/95 text-white"
         }`;
-        el.innerHTML =
+        pin.innerHTML =
           mapMode === "audit"
             ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="h-3.5 w-3.5 fill-current"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm-1 14.5l-3.5-3.5 1.41-1.41L11 13.67l4.59-4.59L17 10.5 11 16.5z"/></svg>`
             : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" class="h-3.5 w-3.5 fill-current"><path d="M13.5 0.67s0.74 2.65 0.74 4.8c0 2.06-1.35 3.73-3.41 3.73-2.07 0-3.63-1.67-3.63-3.73l0.03-0.36C5.21 7.51 4 10.62 4 14c0 4.42 3.58 8 8 8s8-3.58 8-8C20 8.61 17.41 3.8 13.5 0.67zM11.71 19c-1.78 0-3.22-1.4-3.22-3.14 0-1.62 1.05-2.76 2.81-3.12 1.77-0.36 3.6-1.21 4.62-2.58 0.39 1.29 0.59 2.65 0.59 4.04 0 2.65-2.15 4.8-4.8 4.8z"/></svg>`;
+        el.appendChild(pin);
       } else {
-        el.className = `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-md backdrop-blur-md transition-all cursor-pointer ${
+        el.className = "group cursor-pointer";
+
+        const pill = document.createElement("span");
+        pill.className = `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium shadow-md backdrop-blur-md transition-colors ${
           isSelected
-            ? "border-white/70 bg-zinc-950/90 text-white scale-105"
-            : "border-white/15 bg-zinc-950/75 text-zinc-200 hover:border-white/40 hover:text-white"
+            ? "border-white/70 bg-zinc-950/90 text-white"
+            : "border-white/15 bg-zinc-950/75 text-zinc-200 group-hover:border-white/40 group-hover:text-white"
         }`;
 
         const dot = document.createElement("span");
@@ -814,8 +821,9 @@ export default function FireMap({
         const label = document.createElement("span");
         label.textContent = shortPlaceLabel(item);
 
-        el.appendChild(dot);
-        el.appendChild(label);
+        pill.appendChild(dot);
+        pill.appendChild(label);
+        el.appendChild(pill);
       }
 
       el.addEventListener("click", (ev) => {
