@@ -197,3 +197,60 @@ def extract_cell_features(challenge: FireChallenge) -> np.ndarray:
             ]
 
     return X
+
+
+def extract_enriched_features(challenge: FireChallenge) -> np.ndarray:
+    """Build a 19-feature spatiotemporal matrix for tree-based ML miners (zero extra API calls).
+
+    Extends the 12 core physical features with:
+      13. diurnal_solar_heat: cosine solar-hour curve peaking at 14:30 local solar time
+      14. downwind_wind_dryness: non-linear interaction max(downwind, 0) * wind_speed * dryness
+      15. diurnal_front_boost: daytime heat surge weighted by proximity to the active fire front
+      16. is_front_edge: unburned cell immediately adjacent (<= 1.5 km) to an active burning pixel
+      17. gaussian_proximity: smooth radial diffusion kernel exp(-d^2 / 4.5)
+      18. core_persistence: dense fire-core persistence indicator (isolated embers burn out faster)
+      19. antecedent_fuel_wetness: log1p(antecedent_rain_72h_mm) / 3.0 fuel-moisture damper
+    """
+    from datetime import datetime
+
+    base = extract_cell_features(challenge)
+    try:
+        t0 = datetime.fromisoformat(challenge.t0_utc.replace("Z", "+00:00"))
+        mid_utc_h = (t0.hour + t0.minute / 60.0 + challenge.horizon_hours * 0.5) % 24.0
+        local_solar_h = (mid_utc_h + challenge.center_lon / 15.0) % 24.0
+        diurnal = math.cos(math.radians((local_solar_h - 14.5) * 15.0))
+    except Exception:
+        diurnal = 0.0
+
+    g0 = base[:, 0]
+    min_d = base[:, 1]
+    inv_d = base[:, 2]
+    nbr1 = base[:, 3]
+    nbr3 = base[:, 4]
+    dw = base[:, 5]
+    wspd = base[:, 8]
+    dry = base[:, 9]
+
+    dw_pos = np.maximum(dw, 0.0)
+    downwind_wind_dry = dw_pos * wspd * dry
+    diurnal_col = np.full_like(min_d, diurnal)
+    diurnal_front = diurnal_col * inv_d
+    is_front_edge = (1.0 - g0) * (nbr1 > 0).astype(np.float64)
+    gauss_prox = np.exp(-(min_d ** 2) / 4.5)
+    core_persistence = g0 * np.minimum(nbr3 / 10.0, 1.0)
+    rain_72h = float(getattr(challenge.weather, "antecedent_rain_72h_mm", 0.0) or 0.0)
+    fuel_wetness = np.full_like(min_d, min(1.5, math.log1p(max(0.0, rain_72h)) / 3.0))
+
+    extra = np.column_stack(
+        [
+            diurnal_col,
+            downwind_wind_dry,
+            diurnal_front,
+            is_front_edge,
+            gauss_prox,
+            core_persistence,
+            fuel_wetness,
+        ]
+    )
+    return np.hstack([base, extra])
+

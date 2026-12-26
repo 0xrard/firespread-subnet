@@ -1,17 +1,20 @@
-"""Miner 1: Calibrated Spatiotemporal ML Miner (Logistic/Ridge + Wind + Terrain Slope).
+"""Miner 1: Calibrated Spatiotemporal ML Miner (HistGBM + Diurnal Cycle + Wind/Slope + Fuel Moisture).
 
-Supports out-of-fold fitting on past verified satellite passes so predictions are strictly
-calibrated to empirical wildfire spread base rates while exploiting wind & terrain alignment.
+Supports strictly walk-forward out-of-sample fitting on past verified NASA satellite passes
+using regularized shallow gradient-boosted trees blended with a calibrated physical prior
+via Empirical-Bayes shrinkage.
 """
 
 from __future__ import annotations
 
 import numpy as np
-from sklearn.linear_model import LogisticRegression
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.ensemble import HistGradientBoostingClassifier
 
-from firespread.data.grid import apply_land_mask, compute_roi_mask, extract_cell_features
+from firespread.data.grid import (
+    apply_land_mask,
+    compute_roi_mask,
+    extract_enriched_features,
+)
 from firespread.miners.base import BaseFireMiner
 from firespread.protocol import FireChallenge
 
@@ -22,10 +25,10 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
             uid=uid,
             hotkey=hotkey,
             miner_name=miner_name,
-            model_family="Calibrated Logistic ML (Wind + 90m DEM + FRP)",
+            model_family="Calibrated HistGBM (Diurnal + Wind + 90m DEM + Fuel Moisture)",
         )
-        self._model: Pipeline | None = None
-        # Empirically calibrated prior weights (used before online refit on historical passes)
+        self._model: HistGradientBoostingClassifier | None = None
+        # Empirically calibrated prior weights on the 12 core physical features (cold-start & shrinkage anchor)
         self._prior_coef = np.array(
             [
                 0.75,   # is_burning_t0
@@ -47,11 +50,11 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         self._fitted_rounds = 0
 
     def fit_from_history(self, challenges: list[FireChallenge], ground_truths: list[list[list[float]]]) -> bool:
-        """Fit a strictly calibrated logistic classifier on historical satellite pairs."""
+        """Fit a regularized shallow HistGradientBoosting classifier on historical satellite pairs."""
         xs: list[np.ndarray] = []
         ys: list[np.ndarray] = []
         for ch, gt in zip(challenges, ground_truths):
-            feats = extract_cell_features(ch)
+            feats = extract_enriched_features(ch)
             roi = compute_roi_mask(ch.fire_grid_t0).reshape(-1)
             y = np.asarray(gt, dtype=np.float64).reshape(-1)
             if int(np.sum(roi)) > 0:
@@ -64,33 +67,36 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         if len(np.unique(y_all)) < 2 or len(y_all) < 50:
             return False
 
-        pipe = Pipeline(
-            [
-                ("scaler", StandardScaler()),
-                ("clf", LogisticRegression(max_iter=500, random_state=42)),
-            ]
+        gbm = HistGradientBoostingClassifier(
+            max_depth=3,
+            max_iter=60,
+            learning_rate=0.06,
+            min_samples_leaf=35,
+            l2_regularization=3.0,
+            random_state=42,
         )
-        pipe.fit(X_all, y_all)
-        self._model = pipe
+        gbm.fit(X_all, y_all)
+        self._model = gbm
         self._fitted_rounds = len(xs)
         return True
 
     def predict_grid(self, challenge: FireChallenge) -> list[list[float]]:
         n = challenge.grid_size
-        X = extract_cell_features(challenge)
-        prior_logits = np.clip(X @ self._prior_coef + self._prior_intercept, -12.0, 12.0)
+        X_rich = extract_enriched_features(challenge)
+        X_base = X_rich[:, :12]
+        prior_logits = np.clip(X_base @ self._prior_coef + self._prior_intercept, -12.0, 12.0)
         prior_probs = 1.0 / (1.0 + np.exp(-prior_logits))
 
         if self._model is not None:
-            ml_probs = self._model.predict_proba(X)[:, 1]
-            # Empirical-Bayes shrinkage: increase ML weight smoothly as verified satellite history grows
-            ml_weight = min(0.65, self._fitted_rounds / 25.0)
+            ml_probs = self._model.predict_proba(X_rich)[:, 1]
+            # Empirical-Bayes shrinkage: smoothly ramp HistGBM authority as verified NASA passes grow
+            ml_weight = min(0.75, self._fitted_rounds / 16.0)
             probs = (1.0 - ml_weight) * prior_probs + ml_weight * ml_probs
         else:
             probs = prior_probs
 
-        # Suppress far-field noise (>7km from any active pixel) smoothly and mask ocean water
-        far_mask = X[:, 1] > 7.5
+        # Suppress far-field noise (>7.5 km from any active pixel) smoothly and mask ocean water
+        far_mask = X_base[:, 1] > 7.5
         probs = np.where(far_mask, np.minimum(probs, 0.002), probs)
         probs = apply_land_mask(np.clip(probs, 0.001, 0.95).reshape((n, n)), challenge)
         return [[round(float(probs[y, x]), 4) for x in range(n)] for y in range(n)]

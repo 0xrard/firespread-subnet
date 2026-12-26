@@ -208,6 +208,9 @@ def summarize_weather_window(
     wspd = math.hypot(ux, uy)
     wind_to_deg = (math.degrees(math.atan2(ux, uy)) + 360.0) % 360.0
 
+    pre_start = start_dt - timedelta(hours=72)
+    rain_72h = sum(v["precip"] for t, v in series.items() if pre_start <= t < start_dt)
+
     return WeatherContext(
         temp_c=sum(v["temp"] for v in vals) / len(vals),
         rh_pct=sum(v["rh"] for v in vals) / len(vals),
@@ -217,6 +220,7 @@ def summarize_weather_window(
         uy=uy,
         cloud_cover_pct=sum(v["cloud"] for v in vals) / len(vals),
         precip_mm=sum(v["precip"] for v in vals),
+        antecedent_rain_72h_mm=rain_72h,
     )
 
 

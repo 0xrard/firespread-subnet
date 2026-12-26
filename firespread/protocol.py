@@ -18,6 +18,7 @@ class WeatherContext:
     uy: float           # Northward wind component (km/h)
     cloud_cover_pct: float
     precip_mm: float = 0.0
+    antecedent_rain_72h_mm: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -29,6 +30,7 @@ class WeatherContext:
             "uy": round(self.uy, 3),
             "cloud_cover_pct": round(self.cloud_cover_pct, 1),
             "precip_mm": round(self.precip_mm, 2),
+            "antecedent_rain_72h_mm": round(self.antecedent_rain_72h_mm, 2),
         }
 
 
