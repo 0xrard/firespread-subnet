@@ -740,8 +740,13 @@ class FireSpreadValidator:
         total_static_brier = sum(static_briers)
         for uid in all_uids:
             briers = per_miner_brier.get(uid, [])
-            avg_brier = (sum(briers) / len(briers)) if briers else 0.0
             ps = self.pooled_stats.get(uid)
+            if ps and ps.get("brier_count", 0.0) > 0.0:
+                avg_brier = ps["brier_sum"] / ps["brier_count"]
+            elif briers:
+                avg_brier = sum(briers) / len(briers)
+            else:
+                avg_brier = 0.0
             if ps and ps.get("base_proper_sum", 0.0) > 1e-9:
                 pooled_skill = ps["proper_gain_sum"] / ps["base_proper_sum"]
             elif briers and total_static_brier > 1e-9:
@@ -766,7 +771,10 @@ class FireSpreadValidator:
                     "rounds_scored": int(self.miner_round_counts.get(uid, 0)),
                 }
             )
-        leaderboard.sort(key=lambda x: x["normalized_weight"], reverse=True)
+        leaderboard.sort(
+            key=lambda x: (x["normalized_weight"], x["avg_skill_vs_static"], -x["avg_brier"]),
+            reverse=True,
+        )
 
         non_void = [r for r in verified_rounds if not r.voided]
         return {

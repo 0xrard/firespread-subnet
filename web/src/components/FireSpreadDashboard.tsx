@@ -686,17 +686,27 @@ export default function FireSpreadDashboard() {
                 )}
 
                 {mapMode === "audit" && selectedAudit && (() => {
+                  const isBaseline = Math.abs(selectedAudit.consensus_skill_vs_static) < 0.005;
                   const pct = Math.round(selectedAudit.consensus_skill_vs_static * 100);
-                  const positive = pct >= 0;
+                  const positive = !isBaseline && pct > 0;
                   return (
                     <span
                       className={`rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums ${
-                        positive
+                        isBaseline
+                          ? "bg-zinc-800/90 text-zinc-300"
+                          : positive
                           ? "bg-emerald-500/15 text-emerald-300"
                           : "bg-amber-500/15 text-amber-300"
                       }`}
+                      title={
+                        isBaseline
+                          ? "Consensus is anchored to the 4-bin climatology baseline while no miner clears the +1% pooled gate"
+                          : undefined
+                      }
                     >
-                      {positive ? `✓ +${pct}%` : `${pct}%`} vs static (N={nonVoidRounds.length} passes)
+                      {isBaseline
+                        ? `Baseline mode (0%) · N=${nonVoidRounds.length} passes`
+                        : `${positive ? `✓ +${pct}%` : `${pct}%`} vs static (N=${nonVoidRounds.length} passes)`}
                     </span>
                   );
                 })()}
@@ -899,16 +909,24 @@ export default function FireSpreadDashboard() {
                                   Checked {vr.horizon_hours.toFixed(0)}h later by NASA
                                 </div>
                               </div>
-                              <span
-                                className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-                                  vr.consensus_skill_vs_static >= 0
-                                    ? "bg-emerald-500/15 text-emerald-300"
-                                    : "bg-amber-500/15 text-amber-300"
-                                }`}
-                              >
-                                {vr.consensus_skill_vs_static >= 0 ? "+" : ""}
-                                {Math.round(vr.consensus_skill_vs_static * 100)}%
-                              </span>
+                              {(() => {
+                                const isBase = Math.abs(vr.consensus_skill_vs_static) < 0.005;
+                                const pct = Math.round(vr.consensus_skill_vs_static * 100);
+                                return (
+                                  <span
+                                    className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                                      isBase
+                                        ? "bg-zinc-800/90 text-zinc-300"
+                                        : pct > 0
+                                        ? "bg-emerald-500/15 text-emerald-300"
+                                        : "bg-amber-500/15 text-amber-300"
+                                    }`}
+                                    title={isBase ? "Consensus fell back to 4-bin climatology baseline (0% delta)" : undefined}
+                                  >
+                                    {isBase ? "Baseline" : `${pct > 0 ? "+" : ""}${pct}%`}
+                                  </span>
+                                );
+                              })()}
                             </button>
                           );
                         })}
@@ -1055,8 +1073,17 @@ export default function FireSpreadDashboard() {
               </div>
 
               <div className="flex flex-col divide-y divide-white/8">
-                {snapshot.miner_leaderboard.map((m, idx) => {
-                  const eliminated = m.normalized_weight <= 0.0001;
+                {[...snapshot.miner_leaderboard]
+                  .sort((a, b) =>
+                    b.normalized_weight !== a.normalized_weight
+                      ? b.normalized_weight - a.normalized_weight
+                      : b.avg_skill_vs_static - a.avg_skill_vs_static
+                  )
+                  .map((m, idx) => {
+                  const zeroWeight = m.normalized_weight <= 0.0001;
+                  const hardEliminated = zeroWeight && m.avg_skill_vs_static <= -0.25;
+                  const inProbation = zeroWeight && !hardEliminated && m.rounds_scored > 0 && m.rounds_scored < 4;
+                  const belowGate = zeroWeight && !hardEliminated && !inProbation;
                   const weightPct = Math.min(100, m.normalized_weight * 100);
                   return (
                     <div key={m.uid} className="py-3 first:pt-1 last:pb-1">
@@ -1069,9 +1096,19 @@ export default function FireSpreadDashboard() {
                             <span className="text-xs font-semibold text-white sm:text-sm">
                               {m.miner_name}
                             </span>
-                            {eliminated && (
+                            {hardEliminated && (
                               <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] font-semibold text-red-300">
                                 Eliminated
+                              </span>
+                            )}
+                            {inProbation && (
+                              <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+                                Probation ({m.rounds_scored}/4)
+                              </span>
+                            )}
+                            {belowGate && (
+                              <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                                Below +1% Gate
                               </span>
                             )}
                           </div>
@@ -1081,14 +1118,22 @@ export default function FireSpreadDashboard() {
                         <div className="shrink-0 text-right tabular-nums">
                           <div
                             className={`font-mono text-sm font-bold sm:text-base ${
-                              eliminated ? "text-red-400" : "text-white"
+                              hardEliminated
+                                ? "text-red-400"
+                                : zeroWeight
+                                ? "text-zinc-300"
+                                : "text-white"
                             }`}
                           >
                             {weightPct.toFixed(1)}%
                           </div>
                           <div
                             className={`font-mono text-xs font-medium ${
-                              m.avg_skill_vs_static > 0 ? "text-emerald-300" : "text-red-400"
+                              m.avg_skill_vs_static > 0
+                                ? "text-emerald-300"
+                                : hardEliminated
+                                ? "text-red-400"
+                                : "text-amber-300"
                             }`}
                           >
                             {m.avg_skill_vs_static >= 0 ? "+" : ""}
@@ -1102,13 +1147,19 @@ export default function FireSpreadDashboard() {
                         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-800/90">
                           <div
                             className={`h-full rounded-full transition-all ${
-                              eliminated ? "bg-red-500" : idx === 0 ? "bg-emerald-400" : "bg-orange-400"
+                              hardEliminated
+                                ? "bg-red-500"
+                                : zeroWeight
+                                ? "bg-zinc-600"
+                                : idx === 0
+                                ? "bg-emerald-400"
+                                : "bg-orange-400"
                             }`}
-                            style={{ width: `${Math.max(eliminated ? 0 : 4, weightPct)}%` }}
+                            style={{ width: `${Math.max(zeroWeight ? 0 : 4, weightPct)}%` }}
                           />
                         </div>
                         <span className="shrink-0 font-mono text-[11px] text-zinc-400 tabular-nums">
-                          Brier {m.avg_brier.toFixed(4)}
+                          {m.avg_brier > 0 ? `Brier ${m.avg_brier.toFixed(4)}` : "Brier —"}
                         </span>
                       </div>
                     </div>
@@ -1174,9 +1225,7 @@ export default function FireSpreadDashboard() {
                   </div>
 
                   <div className="flex flex-col divide-y divide-white/8">
-                    {pageItems.map((r) => {
-                      const positive = !r.voided && r.consensus_skill_vs_static >= 0;
-                      return (
+                    {pageItems.map((r) => (
                         <div
                           key={r.round_id}
                           className="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1"
@@ -1199,16 +1248,24 @@ export default function FireSpreadDashboard() {
                               </span>
                             ) : (
                               <>
-                                <span
-                                  className={`rounded-full px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
-                                    positive
-                                      ? "bg-emerald-500/15 text-emerald-300"
-                                      : "bg-amber-500/15 text-amber-300"
-                                  }`}
-                                >
-                                  {positive ? "+" : ""}
-                                  {(r.consensus_skill_vs_static * 100).toFixed(0)}%
-                                </span>
+                                {(() => {
+                                  const isBase = Math.abs(r.consensus_skill_vs_static) < 0.005;
+                                  const pct = Math.round(r.consensus_skill_vs_static * 100);
+                                  return (
+                                    <span
+                                      className={`rounded-full px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
+                                        isBase
+                                          ? "bg-zinc-800/90 text-zinc-300"
+                                          : pct > 0
+                                          ? "bg-emerald-500/15 text-emerald-300"
+                                          : "bg-amber-500/15 text-amber-300"
+                                      }`}
+                                      title={isBase ? "Consensus fell back to 4-bin climatology baseline (0% delta)" : undefined}
+                                    >
+                                      {isBase ? "Baseline" : `${pct > 0 ? "+" : ""}${pct}%`}
+                                    </span>
+                                  );
+                                })()}
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -1223,8 +1280,7 @@ export default function FireSpreadDashboard() {
                             )}
                           </div>
                         </div>
-                      );
-                    })}
+                    ))}
                   </div>
 
                   {totalPages > 1 && (

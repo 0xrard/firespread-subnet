@@ -926,6 +926,8 @@ def settle_round(
                     "base_proper_sum": 0.0,
                     "brier_gain_sum": 0.0,
                     "base_brier_sum": 0.0,
+                    "brier_sum": 0.0,
+                    "brier_count": 0.0,
                     "credit_mult_sum": 0.0,
                     "credit_weight_sum": 0.0,
                     "recent_gain_ema": 0.0,
@@ -938,6 +940,8 @@ def settle_round(
             ps["base_proper_sum"] = ps.get("base_proper_sum", 0.0) * EMA_POOLED_DECAY + denom_proper
             ps["brier_gain_sum"] = ps.get("brier_gain_sum", 0.0) * EMA_POOLED_DECAY + brier_gain
             ps["base_brier_sum"] = ps.get("base_brier_sum", 0.0) * EMA_POOLED_DECAY + denom_brier
+            ps["brier_sum"] = ps.get("brier_sum", 0.0) + float(brier)
+            ps["brier_count"] = ps.get("brier_count", 0.0) + 1.0
             ps["credit_mult_sum"] = ps.get("credit_mult_sum", 0.0) * EMA_POOLED_DECAY + credit_mult
             ps["credit_weight_sum"] = ps.get("credit_weight_sum", 0.0) * EMA_POOLED_DECAY + 1.0
             ps["recent_gain_ema"] = ps.get("recent_gain_ema", 0.0) * 0.75 + proper_gain

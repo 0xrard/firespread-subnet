@@ -220,3 +220,69 @@ def test_r4_a1_gate_rejects_distbin_climatology_and_copy_baseline_on_snapshot():
         assert pooled_skill < 0.01, f"{name} pooled skill {pooled_skill} passed gate"
         assert sum(x > 0 for x in scores) == 0, f"{name} earned score>0"
         assert ema[1] == 0.0, f"{name} earned EMA"
+
+
+def test_r4_leaderboard_persists_brier_and_tiebreaks_zero_weights(tmp_path):
+    """avg_brier must persist via pooled_stats on idle cron runs, and 0%-weight miners tie-break by skill."""
+    from datetime import datetime, timedelta, timezone
+    from firespread.data.firms import FireCluster, FireDetection, SatellitePass
+    from firespread.validator import FireSpreadValidator
+    import firespread.validator as val_mod
+
+    rounds = _snapshot_rounds()
+    ch0 = _round_challenge(rounds[0])
+    gt0 = rounds[0]["ground_truth_grid_t1"]
+
+    pooled: dict[int, dict[str, float]] = {}
+    counts: dict[int, int] = {}
+    ema: dict[int, float] = {}
+    f_ok = _fc(1, np.asarray(WindSlopePhysicsMiner(1, "hk1").predict_grid(ch0)))
+    f_ok.round_id = ch0.round_id
+    f_bad = _fc(4, np.asarray(ch0.fire_grid_t0, dtype=float))  # lazy static adversary
+    f_bad.round_id = ch0.round_id
+    _, ema = settle_round(
+        ch0, [f_ok, f_bad], gt0, "2026-12-25T18:00:00Z",
+        ema, pooled_stats=pooled, miner_round_counts=counts, expected_uids=[1, 4],
+    )
+    assert pooled[1]["brier_count"] == 1.0 and pooled[1]["brier_sum"] > 0.0
+    assert pooled[4]["brier_count"] == 1.0 and pooled[4]["brier_sum"] > 0.0
+
+    # Persist into state_file, then run an idle cycle with 0 newly settled live rounds
+    state_file = tmp_path / "state.json"
+    val = FireSpreadValidator(state_path=state_file)
+    val.pooled_stats = pooled
+    val.miner_round_counts = counts
+    val.ema_scores = {1: 0.0, 4: 0.0}
+    val._sync_state_to_store()
+
+    # Reload into fresh validator instance (simulating next GitHub Actions cron run)
+    val2 = FireSpreadValidator(state_path=state_file)
+    t0 = datetime(2026, 12, 27, 2, 0, tzinfo=timezone.utc)
+    dets0 = [FireDetection(satellite="NOAA-20", lat=-25.0 + 0.004 * i, lon=135.0 + 0.004 * i, dt=t0, frp=45.0, confidence="n", daynight="D") for i in range(5)]
+    cl = FireCluster(
+        cluster_id="AU-IDLE-1", region="Northern Territory", center_lat=-25.0, center_lon=135.0,
+        passes=[SatellitePass(dt=t0, detections=dets0)], total_detections=5, max_frp=45.0, spread_km=1.0, latest_dt=t0,
+    )
+    wx_h = {"temp": 34.0, "rh": 22.0, "wspd": 18.0, "wdir": 90.0, "cloud": 5.0, "precip": 0.0}
+    wx_series = {t0 + timedelta(hours=h): wx_h for h in range(-2, 26)}
+
+    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name)
+    val_mod.fetch_firms_detections = lambda *a, **kw: dets0
+    val_mod.extract_fire_clusters = lambda *a, **kw: [cl]
+    val_mod.fetch_weather_batch = lambda coords, *a, **kw: {(round(lat, 3), round(lon, 3)): wx_series for lat, lon in coords}
+    val_mod.fetch_elevation_grid = lambda *a, **kw: [[10.0] * 21 for _ in range(21)]
+    val_mod.resolve_location_name = lambda *a, **kw: "Alice Springs, NT"
+    try:
+        out = val2.run_live_cycle(max_clusters=1, submit_on_chain=False, allow_historical_bootstrap=False)
+    finally:
+        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name = orig
+
+    lb = out["miner_leaderboard"]
+    by_uid = {row["uid"]: row for row in lb}
+    assert by_uid[1]["avg_brier"] > 0.0  # Never reset to 0.0000 on idle cron run!
+    assert by_uid[4]["avg_brier"] > 0.0
+    # Tie-break: higher skill UID 1 must rank strictly ahead of worst-skill UID 4 when both have 0% weight
+    idx1 = next(i for i, r in enumerate(lb) if r["uid"] == 1)
+    idx4 = next(i for i, r in enumerate(lb) if r["uid"] == 4)
+    assert idx1 < idx4
+
