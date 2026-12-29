@@ -266,16 +266,17 @@ def test_r4_leaderboard_persists_brier_and_tiebreaks_zero_weights(tmp_path):
     wx_h = {"temp": 34.0, "rh": 22.0, "wspd": 18.0, "wdir": 90.0, "cloud": 5.0, "precip": 0.0}
     wx_series = {t0 + timedelta(hours=h): wx_h for h in range(-2, 26)}
 
-    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name)
+    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.fetch_fuel_grid, val_mod.resolve_location_name)
     val_mod.fetch_firms_detections = lambda *a, **kw: dets0
     val_mod.extract_fire_clusters = lambda *a, **kw: [cl]
     val_mod.fetch_weather_batch = lambda coords, *a, **kw: {(round(lat, 3), round(lon, 3)): wx_series for lat, lon in coords}
     val_mod.fetch_elevation_grid = lambda *a, **kw: [[10.0] * 21 for _ in range(21)]
+    val_mod.fetch_fuel_grid = lambda *a, **kw: None
     val_mod.resolve_location_name = lambda *a, **kw: "Alice Springs, NT"
     try:
         out = val2.run_live_cycle(max_clusters=1, submit_on_chain=False, allow_historical_bootstrap=False)
     finally:
-        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name = orig
+        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.fetch_fuel_grid, val_mod.resolve_location_name = orig
 
     lb = out["miner_leaderboard"]
     by_uid = {row["uid"]: row for row in lb}
@@ -315,16 +316,17 @@ def test_r4_bootstrap_never_duplicates_live_cluster_t0(tmp_path: Path):
     wx_h = {"temp": 34.0, "rh": 22.0, "wspd": 18.0, "wdir": 90.0, "cloud": 5.0, "precip": 0.0}
     wx_series = {t0 + timedelta(hours=h): wx_h for h in range(-2, 26)}
 
-    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name)
+    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.fetch_fuel_grid, val_mod.resolve_location_name)
     val_mod.fetch_firms_detections = lambda *a, **kw: dets0 + dets1
     val_mod.extract_fire_clusters = lambda *a, **kw: [cl]
     val_mod.fetch_weather_batch = lambda coords, *a, **kw: {(round(lat, 3), round(lon, 3)): wx_series for lat, lon in coords}
     val_mod.fetch_elevation_grid = lambda *a, **kw: [[10.0] * 21 for _ in range(21)]
+    val_mod.fetch_fuel_grid = lambda *a, **kw: None
     val_mod.resolve_location_name = lambda *a, **kw: "Alice Springs, NT"
     try:
         out = val.run_live_cycle(max_clusters=1, submit_on_chain=False, allow_historical_bootstrap=True)
     finally:
-        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name = orig
+        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.fetch_fuel_grid, val_mod.resolve_location_name = orig
 
     assert not any(r["round_id"].startswith("HIST-AU-DUP-1-") for r in out["verified_rounds"])
 
@@ -379,16 +381,17 @@ def test_r4_ml_rehydrates_balanced_history_across_restarts_without_hist_flood(tm
     wx_h = {"temp": 34.0, "rh": 22.0, "wspd": 18.0, "wdir": 90.0, "cloud": 5.0, "precip": 0.0}
     wx_series = {base_dt + timedelta(hours=h): wx_h for h in range(-2, 90)}
 
-    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name)
+    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.fetch_fuel_grid, val_mod.resolve_location_name)
     val_mod.fetch_firms_detections = lambda *a, **kw: all_dets
     val_mod.extract_fire_clusters = lambda *a, **kw: [cl]
     val_mod.fetch_weather_batch = lambda coords, *a, **kw: {(round(lat, 3), round(lon, 3)): wx_series for lat, lon in coords}
     val_mod.fetch_elevation_grid = lambda *a, **kw: [[10.0] * 21 for _ in range(21)]
+    val_mod.fetch_fuel_grid = lambda *a, **kw: None
     val_mod.resolve_location_name = lambda *a, **kw: "Alice Springs, NT"
     try:
         out = val2.run_live_cycle(max_clusters=1, submit_on_chain=False, allow_historical_bootstrap=True)
     finally:
-        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name = orig
+        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.fetch_fuel_grid, val_mod.resolve_location_name = orig
 
     # Zero HIST-* diagnostic rounds emitted once live verification is established
     assert not any(r.get("settlement_mode") == "historical_bootstrap" for r in out["verified_rounds"])
@@ -458,16 +461,17 @@ def test_r4_pending_cluster_outside_top_k_gets_weather_and_settles_non_void(tmp_
         requested_coords.extend(coords)
         return {(round(lat, 3), round(lon, 3)): wx_series for lat, lon in coords}
 
-    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name)
+    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.fetch_fuel_grid, val_mod.resolve_location_name)
     val_mod.fetch_firms_detections = lambda *a, **kw: dets_p0 + dets_p1 + dets_top
     val_mod.extract_fire_clusters = lambda *a, **kw: [cl_top, cl_pending]
     val_mod.fetch_weather_batch = _fake_wx
     val_mod.fetch_elevation_grid = lambda *a, **kw: [[15.0] * 21 for _ in range(21)]
+    val_mod.fetch_fuel_grid = lambda *a, **kw: None
     val_mod.resolve_location_name = lambda *a, **kw: "Eucla, SA"
     try:
         out = val.run_live_cycle(max_clusters=1, submit_on_chain=False, allow_historical_bootstrap=False)
     finally:
-        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name = orig
+        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.fetch_fuel_grid, val_mod.resolve_location_name = orig
 
     assert any(abs(lat - (-28.0)) < 0.01 and abs(lon - 130.0) < 0.01 for lat, lon in requested_coords)
     settled = [r for r in out["verified_rounds"] if r["cluster_id"] == "AU-PEND-2"]
@@ -531,6 +535,126 @@ def test_batch1_rothermel_responds_to_horizon_rain_and_frp():
     assert float(p_15h.sum()) > float(p_6h.sum())
     assert float(p_wet.sum()) < float(p_dry.sum()) * 0.85
     assert float(p_high_frp.sum()) > float(p_low_frp.sum())
+
+
+def test_batch2_fuel_grid_and_vpd_protocol_hash_and_wire_validation(tmp_path: Path):
+    """Optional Sentinel-2 fuel_grid and Open-Meteo vpd_kpa/soil_moisture preserve backward-compatible hashes,
+    survive receipt-store & HTTP wire serialization identically, validate bounds strictly, and decode PNG8."""
+    import struct
+    import zlib
+    import pytest
+    from pydantic import ValidationError
+    from firespread.data.weather import _decode_u8_png_grayscale
+    from firespread.miner_server import ChallengePayload
+    from firespread.receipt_store import ValidatorReceiptStore
+
+    ch_legacy, g0, elev = _synthetic_challenge()
+    d_legacy = ch_legacy.to_dict()
+    assert "fuel_grid" not in d_legacy
+    assert "vpd_kpa" not in d_legacy["weather"]
+    assert "soil_moisture" not in d_legacy["weather"]
+
+    fuel = [[0.0 if x == 0 else (0.15 if x == 1 else 0.95) for x in range(21)] for _ in range(21)]
+    wx_rich = WeatherContext(
+        temp_c=37.0, rh_pct=18.0, wind_speed_kmh=28.0, wind_to_deg=65.0,
+        ux=25.4, uy=11.8, cloud_cover_pct=10.0, precip_mm=0.0, antecedent_rain_72h_mm=2.0,
+        vpd_kpa=4.25, soil_moisture=0.12,
+    )
+    ch_rich = FireChallenge(
+        round_id="B2-ROUND-1", cluster_id="AU-B2", region="NSW", center_lat=-33.8, center_lon=150.5,
+        t0_utc="2026-12-28T04:00:00Z", horizon_hours=12.0, grid_size=21, cell_size_km=1.0,
+        fire_grid_t0=g0, frp_grid_t0=[[85.0 if v > 0 else 0.0 for v in r] for r in g0],
+        elevation_grid=elev, weather=wx_rich, active_pixel_count=9, max_frp=85.0, fuel_grid=fuel,
+    )
+    orig_hash = ch_rich.compute_challenge_hash()
+
+    # 1. ReceiptStore persistence round-trip preserves exact challenge_hash
+    store = ValidatorReceiptStore(state_path=tmp_path / "b2_state.json")
+    store.register_challenge(ch_rich)
+    store2 = ValidatorReceiptStore(state_path=tmp_path / "b2_state.json")
+    pending = store2.get_pending_challenge("B2-ROUND-1")
+    assert pending is not None
+    ch_reloaded, _ = pending
+    assert ch_reloaded.fuel_grid is not None
+    assert ch_reloaded.weather.vpd_kpa == 4.25
+    assert ch_reloaded.weather.soil_moisture == 0.12
+    assert ch_reloaded.compute_challenge_hash() == orig_hash
+
+    # 2. FastAPI ChallengePayload wire validation accepts valid fuel_grid & rejects out-of-range fuel_grid
+    payload = ChallengePayload.model_validate(ch_rich.to_dict())
+    ch_wire = FireChallenge(
+        round_id=payload.round_id, cluster_id=payload.cluster_id, region=payload.region,
+        location_name=payload.location_name, center_lat=payload.center_lat, center_lon=payload.center_lon,
+        t0_utc=payload.t0_utc, horizon_hours=payload.horizon_hours, grid_size=payload.grid_size,
+        cell_size_km=payload.cell_size_km, fire_grid_t0=payload.fire_grid_t0,
+        frp_grid_t0=payload.frp_grid_t0, elevation_grid=payload.elevation_grid,
+        weather=WeatherContext(**payload.weather.model_dump()),
+        active_pixel_count=payload.active_pixel_count, max_frp=payload.max_frp,
+        nonce=payload.nonce, deadline_utc=payload.deadline_utc, netuid=payload.netuid,
+        validator_hotkey=payload.validator_hotkey, fuel_grid=payload.fuel_grid,
+    )
+    assert ch_wire.compute_challenge_hash() == orig_hash
+
+    bad_dict = ch_rich.to_dict()
+    bad_dict["fuel_grid"][0][0] = 1.5  # > 1.0 must fail validation
+    with pytest.raises(ValidationError):
+        ChallengePayload.model_validate(bad_dict)
+
+    # 3. Zero-dependency pure-Python PNG8 grayscale decoder round-trips synthetic 21x21 class raster
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    expected_rows = [[(1 if x == 0 else (2 if y < 10 else 11)) for x in range(21)] for y in range(21)]
+    raw_scanlines = b"".join(bytes([0] + row) for row in expected_rows)
+    ihdr = struct.pack(">IIBBBBB", 21, 21, 8, 0, 0, 0, 0)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw_scanlines)) + _chunk(b"IEND", b"")
+    assert _decode_u8_png_grayscale(png_bytes, expected_size=21) == expected_rows
+
+
+def test_batch2_emberml_and_rothermel_respond_to_diurnal_decay_vpd_and_fuel():
+    """Both EmberML-WindSlope and RothermelWind-CA respond physically to T1 diurnal cooling/flare,
+    VPD/soil dryness, FRP burnout, and Sentinel-2 water/urban/bare fuel firebreaks."""
+    from dataclasses import replace as dc_replace
+
+    ch_base, g0, elev = _synthetic_challenge()
+    # Center lon = 150E (UTC+10):
+    # - T0=16:00Z (02:00 local night) + 12h -> T1=04:00Z (14:00 local PEAK AFTERNOON flare-up!)
+    # - T0=04:00Z (14:00 local afternoon) + 12h -> T1=16:00Z (02:00 local OVERNIGHT cooling/fire-decay!)
+    wx_dry = WeatherContext(
+        temp_c=36.0, rh_pct=18.0, wind_speed_kmh=22.0, wind_to_deg=90.0,
+        ux=22.0, uy=0.0, cloud_cover_pct=5.0, precip_mm=0.0, antecedent_rain_72h_mm=0.0,
+        vpd_kpa=4.4, soil_moisture=0.08,
+    )
+    wx_moist = dc_replace(wx_dry, vpd_kpa=0.6, soil_moisture=0.40)
+
+    fuel_forest = [[0.95] * 21 for _ in range(21)]
+    fuel_barrier = [[0.95] * 21 for _ in range(21)]
+    # Place water (0.0) at immediate downwind cell (x=12, y=10) and urban/bare (0.12) at (x=13, y=10)
+    fuel_barrier[10][12] = 0.0
+    fuel_barrier[10][13] = 0.12
+
+    ch_day_t1 = dc_replace(ch_base, center_lon=150.0, t0_utc="2026-12-27T16:00:00Z", horizon_hours=12.0, weather=wx_dry, fuel_grid=fuel_forest)
+    ch_night_t1 = dc_replace(ch_day_t1, t0_utc="2026-12-28T04:00:00Z")
+    ch_moist = dc_replace(ch_day_t1, weather=wx_moist)
+    ch_barrier = dc_replace(ch_day_t1, fuel_grid=fuel_barrier)
+    ch_low_frp = dc_replace(ch_day_t1, frp_grid_t0=[[5.0 if v > 0 else 0.0 for v in r] for r in g0])
+    ch_hi_frp = dc_replace(ch_day_t1, frp_grid_t0=[[220.0 if v > 0 else 0.0 for v in r] for r in g0])
+
+    for miner in (CalibratedSpatioMLMiner(1, "hk_ml"), WindSlopePhysicsMiner(2, "hk_phys")):
+        p_day = np.asarray(miner.predict_grid(ch_day_t1))
+        p_night = np.asarray(miner.predict_grid(ch_night_t1))
+        p_moist = np.asarray(miner.predict_grid(ch_moist))
+        p_bar = np.asarray(miner.predict_grid(ch_barrier))
+        p_lo = np.asarray(miner.predict_grid(ch_low_frp))
+        p_hi = np.asarray(miner.predict_grid(ch_hi_frp))
+
+        assert float(p_day.sum()) > float(p_night.sum()), f"{miner.miner_name} should cool down at nighttime T1"
+        assert float(p_day.sum()) > float(p_moist.sum()), f"{miner.miner_name} should damp under low VPD / wet soil"
+        assert float(p_hi.sum()) > float(p_lo.sum()), f"{miner.miner_name} should decay on low-FRP embers"
+        assert p_bar[10, 12] == 0.0, f"{miner.miner_name} must zero out non-burnable Sentinel-2 water cell"
+        assert p_bar[10, 13] < p_day[10, 13] * 0.65, f"{miner.miner_name} must damp urban/bare firebreak cell"
+
 
 
 

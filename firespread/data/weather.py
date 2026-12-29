@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import struct
+import zlib
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -15,11 +17,14 @@ from firespread.config import (
     MAX_WEATHER_BYTES,
     OPEN_METEO_ELEVATION_URL,
     OPEN_METEO_FORECAST_URL,
+    SENTINEL2_FUEL_LOAD_BY_CLASS,
+    SENTINEL2_FUEL_NEUTRAL_FALLBACK,
+    SENTINEL2_LANDCOVER_EXPORT_URL,
 )
 from firespread.protocol import WeatherContext, format_utc_z
 
 
-def _read_bounded_json(resp: httpx.Response, max_bytes: int = MAX_WEATHER_BYTES) -> Any:
+def _read_bounded_bytes(resp: httpx.Response, max_bytes: int = MAX_WEATHER_BYTES) -> bytes:
     cl = resp.headers.get("content-length")
     if cl is not None:
         try:
@@ -32,11 +37,15 @@ def _read_bounded_json(resp: httpx.Response, max_bytes: int = MAX_WEATHER_BYTES)
     for chunk in resp.iter_bytes():
         total += len(chunk)
         if total > max_bytes:
-            raise RuntimeError(f"Upstream response exceeded {max_bytes} byte safety cap")
+            raise RuntimeError(f"Upstream response exceeds {max_bytes} byte safety cap")
         chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _read_bounded_json(resp: httpx.Response, max_bytes: int = MAX_WEATHER_BYTES) -> Any:
     import json
 
-    return json.loads(b"".join(chunks).decode("utf-8"))
+    return json.loads(_read_bounded_bytes(resp, max_bytes).decode("utf-8"))
 
 
 def _parse_hourly_series(payload: dict[str, Any]) -> dict[datetime, dict[str, float]]:
@@ -48,6 +57,8 @@ def _parse_hourly_series(payload: dict[str, Any]) -> dict[datetime, dict[str, fl
     wdirs = hourly.get("wind_direction_10m") or []
     clouds = hourly.get("cloud_cover") or []
     precips = hourly.get("precipitation") or []
+    vpds = hourly.get("vapour_pressure_deficit") or []
+    soils = hourly.get("soil_moisture_0_to_7cm") or []
 
     out: dict[datetime, dict[str, float]] = {}
     for i, ts in enumerate(times):
@@ -55,7 +66,7 @@ def _parse_hourly_series(payload: dict[str, Any]) -> dict[datetime, dict[str, fl
             dt = datetime.strptime(ts, "%Y-%m-%dT%H:%M").replace(tzinfo=timezone.utc)
         except Exception:
             continue
-        out[dt] = {
+        row: dict[str, float] = {
             "temp": float(temps[i] if i < len(temps) and temps[i] is not None else 28.0),
             "rh": float(rhs[i] if i < len(rhs) and rhs[i] is not None else 35.0),
             "wspd": float(wspds[i] if i < len(wspds) and wspds[i] is not None else 12.0),
@@ -63,6 +74,15 @@ def _parse_hourly_series(payload: dict[str, Any]) -> dict[datetime, dict[str, fl
             "cloud": float(clouds[i] if i < len(clouds) and clouds[i] is not None else 0.0),
             "precip": float(precips[i] if i < len(precips) and precips[i] is not None else 0.0),
         }
+        if i < len(vpds) and vpds[i] is not None:
+            v = float(vpds[i])
+            if math.isfinite(v) and v >= 0.0:
+                row["vpd"] = v
+        if i < len(soils) and soils[i] is not None:
+            s = float(soils[i])
+            if math.isfinite(s) and 0.0 <= s <= 1.0:
+                row["soil"] = s
+        out[dt] = row
     return out
 
 
@@ -139,7 +159,7 @@ def fetch_weather_batch(
         params = {
             "latitude": lat_str,
             "longitude": lon_str,
-            "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,cloud_cover,precipitation",
+            "hourly": "temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,cloud_cover,precipitation,vapour_pressure_deficit,soil_moisture_0_to_7cm",
             "past_days": past_days,
             "forecast_days": forecast_days,
             "timezone": "UTC",
@@ -265,6 +285,9 @@ def summarize_weather_window(
     rain_72h = sum(v["precip"] for t, v in series.items() if pre_start <= t < start_dt)
     t1_cloud, cloud_status = summarize_cloud_at_t1(series, end_dt)
 
+    vpds = [float(v["vpd"]) for v in vals if "vpd" in v and math.isfinite(float(v["vpd"]))]
+    soils = [float(v["soil"]) for v in vals if "soil" in v and math.isfinite(float(v["soil"]))]
+
     return WeatherContext(
         temp_c=sum(v["temp"] for v in vals) / len(vals),
         rh_pct=sum(v["rh"] for v in vals) / len(vals),
@@ -276,6 +299,8 @@ def summarize_weather_window(
         precip_mm=sum(v["precip"] for v in vals),
         antecedent_rain_72h_mm=rain_72h,
         cloud_data_status=cloud_status,
+        vpd_kpa=(sum(vpds) / len(vpds)) if vpds else None,
+        soil_moisture=(sum(soils) / len(soils)) if soils else None,
     )
 
 
@@ -522,3 +547,158 @@ def fetch_elevation_grid(
         _ELEV_MEM_CACHE[cache_key] = out
         _save_elev_cache(_ELEV_MEM_CACHE)
     return out
+
+
+def _load_fuel_cache() -> dict[str, list[list[float]]]:
+    import json
+    from pathlib import Path
+
+    cache_path = Path(__file__).resolve().parent.parent.parent / "data" / "cache" / "fuel_cache.json"
+    try:
+        if cache_path.exists():
+            data = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_fuel_cache(cache: dict[str, list[list[float]]]) -> None:
+    import json
+    from pathlib import Path
+
+    cache_path = Path(__file__).resolve().parent.parent.parent / "data" / "cache" / "fuel_cache.json"
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(cache), encoding="utf-8")
+    except Exception:
+        pass
+
+
+_FUEL_MEM_CACHE: dict[str, list[list[float]]] = {}
+
+
+def _decode_u8_png_grayscale(data: bytes, expected_size: int = GRID_SIZE) -> list[list[int]]:
+    """Zero-dependency pure-Python decoder for 8-bit 1-channel PNG rasters (zip-bomb safe)."""
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("Invalid PNG header")
+    pos = 8
+    w = h = bit_depth = color_type = 0
+    idat = bytearray()
+    while pos + 12 <= len(data):
+        length = struct.unpack(">I", data[pos : pos + 4])[0]
+        ctype = data[pos + 4 : pos + 8]
+        end = pos + 8 + length
+        if end + 4 > len(data):
+            raise ValueError("Truncated PNG chunk")
+        chunk = data[pos + 8 : end]
+        pos = end + 4
+        if ctype == b"IHDR":
+            if len(chunk) < 10:
+                raise ValueError("Invalid IHDR chunk")
+            w, h, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])
+        elif ctype == b"IDAT":
+            idat.extend(chunk)
+        elif ctype == b"IEND":
+            break
+
+    if w != expected_size or h != expected_size or bit_depth != 8 or color_type not in (0, 3):
+        raise ValueError(f"Unexpected PNG format: {w}x{h} bd={bit_depth} ct={color_type}")
+
+    # Bound decompression output to prevent zip-bombs
+    expected_raw = h * (w + 1)
+    decomp = zlib.decompressobj()
+    raw = decomp.decompress(bytes(idat), expected_raw + 64)
+    if len(raw) < expected_raw:
+        raise ValueError("Truncated PNG pixel data")
+
+    rows: list[list[int]] = []
+    idx = 0
+    prev = [0] * w
+    for _ in range(h):
+        ftype = raw[idx]
+        idx += 1
+        row = list(raw[idx : idx + w])
+        idx += w
+        for x in range(w):
+            a = row[x - 1] if x >= 1 else 0
+            b = prev[x]
+            c = prev[x - 1] if x >= 1 else 0
+            if ftype == 1:
+                row[x] = (row[x] + a) & 0xFF
+            elif ftype == 2:
+                row[x] = (row[x] + b) & 0xFF
+            elif ftype == 3:
+                row[x] = (row[x] + ((a + b) >> 1)) & 0xFF
+            elif ftype == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                row[x] = (row[x] + pr) & 0xFF
+        rows.append(row)
+        prev = row
+    return rows
+
+
+def fetch_fuel_grid(
+    center_lat: float,
+    center_lon: float,
+    grid_size: int = GRID_SIZE,
+    cell_size_km: float = CELL_SIZE_KM,
+    timeout_s: float = 5.0,
+) -> list[list[float]] | None:
+    """Fetch a 21x21 1 km Sentinel-2 10m Land Cover burnable fuel grid [0.0..1.0] in 1 keyless HTTP call.
+
+    Maps Esri/Impact Observatory Sentinel-2 10m LULC classes to wildland fuel loads (Water=0.0,
+    Bare=0.10, Urban=0.15, Flooded=0.30, Crops=0.60, Rangeland/Grass=0.85, Forest/Trees=0.95).
+    Vertically flipped so row 0 = South and row (grid_size-1) = North, matching FireSpread grids.
+    Permanently cached on disk per centroid; fails open (returns None) if offline or upstream errors.
+    """
+    if not _FUEL_MEM_CACHE:
+        _FUEL_MEM_CACHE.update(_load_fuel_cache())
+
+    cache_key = f"{center_lat:.4f},{center_lon:.4f},{grid_size}"
+    if cache_key in _FUEL_MEM_CACHE:
+        return _FUEL_MEM_CACHE[cache_key]
+
+    half_km = grid_size * cell_size_km * 0.5
+    cos_lat = max(0.1, math.cos(math.radians(center_lat)))
+    half_lat = half_km / 111.32
+    half_lon = half_km / (111.32 * cos_lat)
+    bbox = f"{center_lon - half_lon:.5f},{center_lat - half_lat:.5f},{center_lon + half_lon:.5f},{center_lat + half_lat:.5f}"
+
+    params = {
+        "bbox": bbox,
+        "bboxSR": "4326",
+        "size": f"{grid_size},{grid_size}",
+        "imageSR": "4326",
+        "format": "png8",
+        "pixelType": "U8",
+        "noData": "0",
+        "renderingRule": '{"rasterFunction":"None"}',
+        "interpolation": "RSP_NearestNeighbor",
+        "f": "image",
+    }
+
+    try:
+        with httpx.Client(timeout=timeout_s, headers={"User-Agent": "FireSpread-Subnet/0.2"}) as client:
+            with client.stream("GET", SENTINEL2_LANDCOVER_EXPORT_URL, params=params) as resp:
+                resp.raise_for_status()
+                raw_png = _read_bounded_bytes(resp, MAX_WEATHER_BYTES)
+        cls_rows = _decode_u8_png_grayscale(raw_png, expected_size=grid_size)
+        # Flip vertically: image row 0 is North, FireSpread grid row 0 is South
+        cls_rows_sn = list(reversed(cls_rows))
+        fuel_grid = [
+            [
+                round(float(SENTINEL2_FUEL_LOAD_BY_CLASS.get(int(v), SENTINEL2_FUEL_NEUTRAL_FALLBACK)), 2)
+                for v in row
+            ]
+            for row in cls_rows_sn
+        ]
+        _FUEL_MEM_CACHE[cache_key] = fuel_grid
+        _save_fuel_cache(_FUEL_MEM_CACHE)
+        return fuel_grid
+    except Exception:
+        return None
+

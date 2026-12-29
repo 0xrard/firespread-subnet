@@ -62,6 +62,23 @@ FIRMS_FEEDS_24H = (
 
 OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 OPEN_METEO_ELEVATION_URL = "https://api.open-meteo.com/v1/elevation"
+# Keyless global Esri/Impact Observatory Sentinel-2 10m Land Cover (21x21 raw class PNG8 export)
+SENTINEL2_LANDCOVER_EXPORT_URL = (
+    "https://ic.imagery1.arcgis.com/arcgis/rest/services/Sentinel2_10m_LandCover/ImageServer/exportImage"
+)
+# Burnable wildland fuel load index [0.0..1.0] mapped from Esri Sentinel-2 10m LULC classes
+SENTINEL2_FUEL_LOAD_BY_CLASS: dict[int, float] = {
+    1: 0.00,   # Water (non-burnable barrier)
+    2: 0.95,   # Trees / forest (heavy woody fuel)
+    4: 0.30,   # Flooded vegetation (wet riparian/marsh)
+    5: 0.60,   # Crops / agriculture (moderate seasonal fuel)
+    7: 0.15,   # Built area / urban (structures & roads firebreak)
+    8: 0.10,   # Bare ground / rock / salt flat (minimal continuous fuel)
+    9: 0.00,   # Snow / ice (non-burnable)
+    10: 0.75,  # Clouds / unknown (neutral Australian land fallback)
+    11: 0.85,  # Rangeland / grass / shrub / savanna (fast fine fuel)
+}
+SENTINEL2_FUEL_NEUTRAL_FALLBACK = 0.75
 
 # Local grid specification: 21x21 grid of 1 km x 1 km cells (radius 10 km around cluster centroid)
 GRID_RADIUS_KM = 10

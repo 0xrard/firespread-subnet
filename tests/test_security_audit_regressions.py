@@ -1208,11 +1208,13 @@ def test_r3_leaderboard_excludes_bootstrap_diagnostic_skill(tmp_path: Path):
     orig_cluster = val_mod.extract_fire_clusters
     orig_wx = val_mod.fetch_weather_batch
     orig_elev = val_mod.fetch_elevation_grid
+    orig_fuel = val_mod.fetch_fuel_grid
     orig_geo = val_mod.resolve_location_name
     val_mod.fetch_firms_detections = lambda *a, **kw: dets0 + dets1
     val_mod.extract_fire_clusters = lambda *a, **kw: [cl]
     val_mod.fetch_weather_batch = lambda coords, *a, **kw: {(round(lat, 3), round(lon, 3)): wx_series for lat, lon in coords}
     val_mod.fetch_elevation_grid = lambda *a, **kw: [[10.0] * GRID_SIZE for _ in range(GRID_SIZE)]
+    val_mod.fetch_fuel_grid = lambda *a, **kw: None
     val_mod.resolve_location_name = lambda *a, **kw: "Alice Springs, NT"
     try:
         out = val.run_live_cycle(max_clusters=1, submit_on_chain=False, allow_historical_bootstrap=True)
@@ -1221,6 +1223,7 @@ def test_r3_leaderboard_excludes_bootstrap_diagnostic_skill(tmp_path: Path):
         val_mod.extract_fire_clusters = orig_cluster
         val_mod.fetch_weather_batch = orig_wx
         val_mod.fetch_elevation_grid = orig_elev
+        val_mod.fetch_fuel_grid = orig_fuel
         val_mod.resolve_location_name = orig_geo
 
     assert out["generated_at_utc"].endswith("Z")

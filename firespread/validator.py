@@ -34,6 +34,7 @@ from firespread.data.grid import detections_cell_anchors, detections_to_grids
 from firespread.data.weather import (
     build_hourly_fire_outlook,
     fetch_elevation_grid,
+    fetch_fuel_grid,
     fetch_weather_batch,
     summarize_cloud_at_t1,
     summarize_weather_window,
@@ -525,6 +526,7 @@ class FireSpreadValidator:
         selected_pairs = raw_pairs[-history_cap:]
         for _, _, ch, _, _, _, _, _, _ in selected_pairs:
             ch.elevation_grid = fetch_elevation_grid(ch.center_lat, ch.center_lon, fire_grid_t0=ch.fire_grid_t0)
+            ch.fuel_grid = fetch_fuel_grid(ch.center_lat, ch.center_lon)
 
         expected_uids = self.all_known_uids()
         expected_meta = self._expected_miner_meta()
@@ -662,6 +664,7 @@ class FireSpreadValidator:
             wx_fwd = summarize_weather_window(wx_series, last_pass.dt, last_pass.dt + timedelta(hours=12))
             loc_name = location_map.get(c.cluster_id) or resolve_location_name(lat0, lon0, fallback_region=c.region)
             elev_grid = fetch_elevation_grid(lat0, lon0, fire_grid_t0=g0)
+            fuel_grid = fetch_fuel_grid(lat0, lon0)
 
             # §3 #15: Strict zero-lookahead refit before live inference (ONLY pairs with T1 <= live T0)
             live_t0_dt = last_pass.dt if last_pass.dt.tzinfo else last_pass.dt.replace(tzinfo=timezone.utc)
@@ -739,6 +742,7 @@ class FireSpreadValidator:
                     location_name=loc_name,
                     netuid=netuid_val,
                     validator_hotkey=val_hk,
+                    fuel_grid=fuel_grid,
                 )
                 if not already_settled:
                     self.receipt_store.register_challenge(ch_live, t0_anchors=t0_anchors, commit_block=cur_block)

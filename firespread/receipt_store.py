@@ -70,6 +70,8 @@ class ValidatorReceiptStore:
             precip_mm=float(wx_d.get("precip_mm", 0.0)),
             antecedent_rain_72h_mm=float(wx_d.get("antecedent_rain_72h_mm", 0.0)),
             cloud_data_status=str(wx_d.get("cloud_data_status", "observed")),
+            vpd_kpa=float(wx_d["vpd_kpa"]) if wx_d.get("vpd_kpa") is not None else None,
+            soil_moisture=float(wx_d["soil_moisture"]) if wx_d.get("soil_moisture") is not None else None,
         )
         return FireChallenge(
             round_id=str(ch_d["round_id"]),
@@ -92,6 +94,7 @@ class ValidatorReceiptStore:
             deadline_utc=str(ch_d.get("deadline_utc", "")),
             netuid=int(ch_d.get("netuid", 781)),
             validator_hotkey=str(ch_d.get("validator_hotkey", "")),
+            fuel_grid=ch_d.get("fuel_grid"),
         )
 
     def load(self) -> None:

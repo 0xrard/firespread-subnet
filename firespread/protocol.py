@@ -59,9 +59,11 @@ class WeatherContext:
     precip_mm: float = 0.0
     antecedent_rain_72h_mm: float = 0.0
     cloud_data_status: str = "observed"  # "observed" | "stale_cache" | "unknown"
+    vpd_kpa: float | None = None         # Vapour Pressure Deficit (kPa) — primary dead-fuel flammability driver
+    soil_moisture: float | None = None   # Shallow 0-7cm volumetric soil moisture (m3/m3)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "temp_c": round(float(self.temp_c), 2),
             "rh_pct": round(float(self.rh_pct), 2),
             "wind_speed_kmh": round(float(self.wind_speed_kmh), 2),
@@ -73,6 +75,11 @@ class WeatherContext:
             "antecedent_rain_72h_mm": round(float(self.antecedent_rain_72h_mm), 2),
             "cloud_data_status": str(self.cloud_data_status),
         }
+        if self.vpd_kpa is not None:
+            out["vpd_kpa"] = round(float(self.vpd_kpa), 3)
+        if self.soil_moisture is not None:
+            out["soil_moisture"] = round(float(self.soil_moisture), 4)
+        return out
 
 
 def _canonical_matrix(mat: list[list[float]]) -> list[list[float]]:
@@ -103,6 +110,7 @@ class FireChallenge:
     deadline_utc: str = ""
     netuid: int = 781
     validator_hotkey: str = ""
+    fuel_grid: list[list[float]] | None = None  # Optional 21x21 Sentinel-2 burnable fuel load [0..1]
 
     def __post_init__(self) -> None:
         if not self.nonce:
@@ -118,7 +126,7 @@ class FireChallenge:
                 self.deadline_utc = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "round_id": str(self.round_id),
             "cluster_id": str(self.cluster_id),
             "region": str(self.region),
@@ -140,6 +148,9 @@ class FireChallenge:
             "netuid": int(self.netuid),
             "validator_hotkey": str(self.validator_hotkey),
         }
+        if self.fuel_grid is not None:
+            out["fuel_grid"] = _canonical_matrix(self.fuel_grid)
+        return out
 
     def compute_challenge_hash(self) -> str:
         """Canonical SHA-256 hash binding the full challenge content, nonce, validator, and netuid."""

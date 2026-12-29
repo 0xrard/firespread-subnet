@@ -59,6 +59,8 @@ class WeatherPayload(BaseModel):
     precip_mm: float = Field(default=0.0, ge=0.0, le=2000.0)
     antecedent_rain_72h_mm: float = Field(default=0.0, ge=0.0, le=5000.0)
     cloud_data_status: str = Field(default="observed", max_length=32)
+    vpd_kpa: float | None = Field(default=None, ge=0.0, le=20.0)
+    soil_moisture: float | None = Field(default=None, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def _finite_floats(self) -> "WeatherPayload":
@@ -75,6 +77,10 @@ class WeatherPayload(BaseModel):
         ):
             if not math.isfinite(getattr(self, fname)):
                 raise ValueError(f"weather.{fname} must be finite")
+        for opt_name in ("vpd_kpa", "soil_moisture"):
+            val = getattr(self, opt_name)
+            if val is not None and not math.isfinite(val):
+                raise ValueError(f"weather.{opt_name} must be finite")
         return self
 
 
@@ -99,6 +105,7 @@ class ChallengePayload(BaseModel):
     deadline_utc: str = Field(default="", max_length=64)
     netuid: int = Field(default=781, ge=0, le=65535)
     validator_hotkey: str = Field(default="", max_length=128)
+    fuel_grid: list[list[float]] | None = None
 
     @field_validator("fire_grid_t0")
     @classmethod
@@ -114,6 +121,13 @@ class ChallengePayload(BaseModel):
     @classmethod
     def _val_elev_grid(cls, v: list[list[float]]) -> list[list[float]]:
         return _check_matrix(v, "elevation_grid", lo=-500.0, hi=9000.0)
+
+    @field_validator("fuel_grid")
+    @classmethod
+    def _val_fuel_grid(cls, v: list[list[float]] | None) -> list[list[float]] | None:
+        if v is None:
+            return None
+        return _check_matrix(v, "fuel_grid", lo=0.0, hi=1.0)
 
 
 class SignedForecastResponse(BaseModel):
@@ -283,6 +297,7 @@ def create_miner_app(
             deadline_utc=payload.deadline_utc,
             netuid=payload.netuid,
             validator_hotkey=payload.validator_hotkey,
+            fuel_grid=payload.fuel_grid,
         )
         ch_hash = ch.compute_challenge_hash()
 

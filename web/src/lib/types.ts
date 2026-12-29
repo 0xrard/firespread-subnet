@@ -7,6 +7,9 @@ export interface WeatherInfo {
   uy: number;
   cloud_cover_pct: number;
   precip_mm: number;
+  antecedent_rain_72h_mm?: number;
+  vpd_kpa?: number;
+  soil_moisture?: number;
 }
 
 export interface MinerForecastItem {

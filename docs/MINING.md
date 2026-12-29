@@ -1,6 +1,6 @@
 # Mining on FireSpread (Bittensor Testnet NetUID 781)
 
-FireSpread is a Bittensor wildfire forecasting subnet where miners produce **6–12 hour target wildfire spread probability grids** (`21×21` cells at `1 km` resolution) and are scored automatically against real **NASA FIRMS VIIRS (NOAA-20 & NOAA-21)** polar satellite overpasses (5–16 hour actual overpass matching window).
+FireSpread is a Bittensor wildfire forecasting subnet where miners produce **6–12 hour target wildfire spread probability grids** (`21×21` cells at `1 km` resolution) and are scored automatically against real **NASA FIRMS VIIRS (NOAA-20 & NOAA-21) + MODIS-Aqua** polar satellite overpasses (5–16 hour actual overpass matching window).
 
 *(Stage note: NetUID `781` currently runs 4 solo reference miners `UIDs 1–4`. Dynamic metagraph discovery `--discover-axons` — enabled by default in `run_live_cycle.py` and the scheduled CI sync, excluding validator UID `0` — plus fail-closed two-way `sr25519` authentication are implemented and tested; external testnet onboarding is open.)*
 
@@ -9,7 +9,7 @@ FireSpread is a Bittensor wildfire forecasting subnet where miners produce **6�
 ## 1. Architecture Overview
 
 ```text
-NASA FIRMS VIIRS (NOAA-20/21) + Open-Meteo Weather + Copernicus 90m DEM (<=5.5 km)
+NASA FIRMS VIIRS (NOAA-20/21) + MODIS-Aqua + Open-Meteo (Weather/VPD/Soil) + 90m DEM + Sentinel-2 Fuel
                                │
                                ▼
                  ┌───────────────────────────┐
@@ -101,11 +101,12 @@ from firespread.protocol import FireChallenge
 class MyCustomFireModel(BaseFireMiner):
     def predict_grid(self, challenge: FireChallenge) -> list[list[float]]:
         # challenge provides:
-        # - fire_grid_t0 (21x21 active VIIRS detections)
+        # - fire_grid_t0 (21x21 active VIIRS + MODIS-Aqua detections)
         # - frp_grid_t0 (21x21 Fire Radiative Power in MW)
         # - elevation_grid (21x21 Copernicus 90m DEM fetched within <=5.5 km of hotspots; 0.0 m = ocean; >5.5 km or failed fetch defaults to 10.0 m generic land)
-        # - weather (temp_c, rh_pct, wind_speed_kmh, ux, uy, precip_mm, antecedent_rain_72h_mm, cloud_cover_pct)
-        features = extract_enriched_features(challenge)  # (441, 18) feature matrix
+        # - fuel_grid (optional 21x21 Sentinel-2 10m Land Cover burnable fuel load [0..1]; 0.0 = water/ice, 0.10-0.15 = bare/urban, 0.85-0.95 = grass/forest)
+        # - weather (temp_c, rh_pct, wind_speed_kmh, ux, uy, precip_mm, antecedent_rain_72h_mm, cloud_cover_pct, optional vpd_kpa & soil_moisture)
+        features = extract_enriched_features(challenge)  # (441, 26) feature matrix
         probs = my_model.predict_proba(features).reshape(21, 21)
         probs = apply_land_mask(probs, challenge)  # zero out ocean cells
         return [[round(float(probs[y, x]), 4) for x in range(21)] for y in range(21)]
@@ -119,7 +120,7 @@ Then pass your instance directly into `create_miner_app(miner=MyCustomFireModel(
 
 - **Endpoint:** `POST /v1/forecast` with a pure ASGI **streaming `256 KB` body cap** (oversized chunked bodies without `Content-Length` are terminated mid-stream with `HTTP 413` before full buffering).
 - **Hard Timeout:** Strict **`4000 ms` (`4.0 s`)** enforced in both the HTTP client and scoring (`<= 1500 ms` receives full `1.0×` timeliness multiplier; linear decay to `0.5×` at `4000 ms`; `> 4000 ms` rejected).
-- **Strict Matrix Validation:** `fire_grid_t0`, `frp_grid_t0`, `elevation_grid`, and returned `prob_grid` must all be finite floats with exact shape **`21×21`** (empty `elevation_grid=[]` is explicitly rejected with **`HTTP 422`**; returned probabilities must lie in `[0.0, 1.0]`).
+- **Strict Matrix Validation:** `fire_grid_t0`, `frp_grid_t0`, `elevation_grid`, optional `fuel_grid` (`[0.0, 1.0]`), and returned `prob_grid` must all be finite floats with exact shape **`21×21`** (empty `elevation_grid=[]` or out-of-range `fuel_grid` is explicitly rejected with **`HTTP 422`**; returned probabilities must lie in `[0.0, 1.0]`).
 - **Two-Way Bound `sr25519` Signatures (Fail-Closed) & IP-Pinned Transport:**
   1. **Validator → Miner Request:** Signed over `{protocol: "firespread/v2", type: "challenge_request", round_id, challenge_hash, target_uid, target_hotkey, request_nonce, validator, timestamp}` with canonical float/int `challenge_hash` normalization and nonce replay protection (`120 s` freshness window). If `allowed_validators` is unconfigured (`None`) or empty, the server fails closed (`HTTP 401`). The validator resolves hostname DNS once, verifies every IP is public, and pins the validated IP on connect (`Host`/SNI preserved, `follow_redirects=False`).
   2. **Miner → Validator Response:** Compute `commitment_hash = sha256(canonical_json({uid, hotkey, round_id, prob_grid}))`, echo `challenge_hash`, and sign `{protocol: "firespread/v2", round_id, challenge_hash, netuid, validator_hotkey, nonce, deadline_utc, uid, hotkey, commitment_hash, submitted_at_utc}` with your registered Bittensor `sr25519` hotkey.

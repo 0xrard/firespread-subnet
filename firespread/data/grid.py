@@ -200,27 +200,91 @@ def extract_cell_features(challenge: FireChallenge) -> np.ndarray:
 
 
 def extract_enriched_features(challenge: FireChallenge) -> np.ndarray:
-    """Build a 19-feature spatiotemporal matrix for tree-based ML miners (zero extra API calls).
+    """Build a 26-feature spatiotemporal, fire-decay, VPD/soil & Sentinel-2 fuel matrix for ML miners.
 
     Extends the 12 core physical features with:
-      13. diurnal_solar_heat: cosine solar-hour curve peaking at 14:30 local solar time
-      14. downwind_wind_dryness: non-linear interaction max(downwind, 0) * wind_speed * dryness
-      15. diurnal_front_boost: daytime heat surge weighted by proximity to the active fire front
+      13. diurnal_t1: T1-aligned solar heat curve peaking at 14:30 local solar time (+ flare / - night decay)
+      14. downwind_wind_vpd: non-linear interaction max(downwind, 0) * wind_speed * vpd_norm
+      15. diurnal_front: T1 diurnal heating/cooling weighted by proximity to the active fire front
       16. is_front_edge: unburned cell immediately adjacent (<= 1.5 km) to an active burning pixel
-      17. gaussian_proximity: smooth radial diffusion kernel exp(-d^2 / 4.5)
+      17. gaussian_proximity: smooth nearest-pixel radial kernel exp(-d^2 / 4.5)
       18. core_persistence: dense fire-core persistence indicator (isolated embers burn out faster)
       19. antecedent_fuel_wetness: log1p(antecedent_rain_72h_mm) / 3.0 fuel-moisture damper
+      20. log_multi_source_heat: FRP-weighted multi-source thermal pressure across all T0 burning pixels
+      21. diurnal_delta: 0.5 * (diurnal_t1 - diurnal_t0) warming/cooling transition indicator
+      22. vpd_norm: atmospheric Vapour Pressure Deficit (observed kPa or Magnus-Tetens) / 3.0
+      23. soil_dryness: shallow 0-7cm soil dryness (observed or antecedent-rain exponential proxy)
+      24. fuel_load: Sentinel-2 10m Land Cover burnable fuel index [0..1] (neutral 0.85 fallback)
+      25. frp_intensity_centered: radiative intensity vs 35 MW reference (0 when frp_grid_t0 is absent/zero)
+      26. ember_decay: g0 / (1 + nbr1) burnout pressure on isolated burning pixels
     """
     from datetime import datetime
 
     base = extract_cell_features(challenge)
+    n = challenge.grid_size
+    g0_mat = np.asarray(challenge.fire_grid_t0, dtype=np.float64)
+    has_frp = bool(challenge.frp_grid_t0 and len(challenge.frp_grid_t0) == n)
+    if has_frp:
+        frp_mat = np.asarray(challenge.frp_grid_t0, dtype=np.float64)
+        has_frp = float(np.max(frp_mat)) > 0.0
+    else:
+        frp_mat = g0_mat * 40.0
+
+    # T1-aligned solar heat & transition delta (NASA VIIRS/MODIS detects fire radiance AT T1!)
     try:
         t0 = datetime.fromisoformat(challenge.t0_utc.replace("Z", "+00:00"))
-        mid_utc_h = (t0.hour + t0.minute / 60.0 + challenge.horizon_hours * 0.5) % 24.0
-        local_solar_h = (mid_utc_h + challenge.center_lon / 15.0) % 24.0
-        diurnal = math.cos(math.radians((local_solar_h - 14.5) * 15.0))
+        t0_sol = (t0.hour + t0.minute / 60.0 + challenge.center_lon / 15.0) % 24.0
+        t1_sol = (t0_sol + float(challenge.horizon_hours)) % 24.0
+        diur_t0 = math.cos(math.radians((t0_sol - 14.5) * 15.0))
+        diur_t1 = math.cos(math.radians((t1_sol - 14.5) * 15.0))
+        diur_delta = 0.5 * (diur_t1 - diur_t0)
     except Exception:
-        diurnal = 0.0
+        diur_t1 = 0.0
+        diur_delta = 0.0
+
+    wx = challenge.weather
+    obs_vpd = getattr(wx, "vpd_kpa", None)
+    if obs_vpd is not None and math.isfinite(float(obs_vpd)):
+        vpd_kpa = max(0.0, float(obs_vpd))
+    else:
+        # Magnus-Tetens physical saturation vapour pressure deficit (kPa) from (T, RH)
+        es = 0.6108 * math.exp((17.27 * float(wx.temp_c)) / max(1.0, float(wx.temp_c) + 237.3))
+        vpd_kpa = max(0.0, es * (1.0 - min(100.0, max(0.0, float(wx.rh_pct))) / 100.0))
+    vpd_norm = min(1.5, vpd_kpa / 3.0)
+
+    rain_72h = float(getattr(wx, "antecedent_rain_72h_mm", 0.0) or 0.0)
+    obs_soil = getattr(wx, "soil_moisture", None)
+    if obs_soil is not None and math.isfinite(float(obs_soil)):
+        soil_dry = float(np.clip(1.0 - float(obs_soil) / 0.45, 0.0, 1.0))
+    else:
+        soil_dry = math.exp(-0.04 * max(0.0, rain_72h))
+
+    # Multi-source FRP-weighted radial thermal pressure
+    yy, xx = np.mgrid[0:n, 0:n]
+    ys, xs = np.where(g0_mat > 0.0)
+    heat = np.zeros((n, n), dtype=np.float64)
+    log_ref_frp = math.log1p(40.0)
+    inv_2sig2 = 1.0 / (2.0 * 1.50 * 1.50)
+    for fy, fx in zip(ys, xs):
+        d2 = (yy - fy) ** 2 + (xx - fx) ** 2
+        if has_frp:
+            fw = float(
+                np.clip(
+                    1.0 + 0.10 * (math.log1p(max(0.0, float(frp_mat[fy, fx]))) - log_ref_frp),
+                    0.78,
+                    1.32,
+                )
+            )
+        else:
+            fw = 1.0
+        heat += fw * np.exp(-d2 * inv_2sig2)
+    log_heat = np.log1p(heat).reshape(-1)
+
+    raw_fuel = getattr(challenge, "fuel_grid", None)
+    if raw_fuel is not None and len(raw_fuel) == n:
+        fuel_arr = np.clip(np.asarray(raw_fuel, dtype=np.float64), 0.0, 1.0).reshape(-1)
+    else:
+        fuel_arr = np.full(n * n, 0.85, dtype=np.float64)
 
     g0 = base[:, 0]
     min_d = base[:, 1]
@@ -229,28 +293,44 @@ def extract_enriched_features(challenge: FireChallenge) -> np.ndarray:
     nbr3 = base[:, 4]
     dw = base[:, 5]
     wspd = base[:, 8]
-    dry = base[:, 9]
+    log_frp = base[:, 10]
 
+    diur_t1_col = np.full_like(min_d, diur_t1)
+    diur_delta_col = np.full_like(min_d, diur_delta)
+    vpd_col = np.full_like(min_d, vpd_norm)
+    soil_col = np.full_like(min_d, soil_dry)
+    fuel_wetness = np.full_like(min_d, min(1.5, math.log1p(max(0.0, rain_72h)) / 3.0))
     dw_pos = np.maximum(dw, 0.0)
-    downwind_wind_dry = dw_pos * wspd * dry
-    diurnal_col = np.full_like(min_d, diurnal)
-    diurnal_front = diurnal_col * inv_d
+    downwind_wind_vpd = dw_pos * wspd * vpd_col
+    diurnal_front = diur_t1_col * inv_d
     is_front_edge = (1.0 - g0) * (nbr1 > 0).astype(np.float64)
     gauss_prox = np.exp(-(min_d ** 2) / 4.5)
     core_persistence = g0 * np.minimum(nbr3 / 10.0, 1.0)
-    rain_72h = float(getattr(challenge.weather, "antecedent_rain_72h_mm", 0.0) or 0.0)
-    fuel_wetness = np.full_like(min_d, min(1.5, math.log1p(max(0.0, rain_72h)) / 3.0))
+    frp_centered = (
+        np.where(log_frp > 0.0, log_frp - math.log1p(35.0) / 5.0, 0.0)
+        if has_frp
+        else np.zeros_like(log_frp)
+    )
+    ember_decay = g0 * (1.0 / (1.0 + nbr1))
 
     extra = np.column_stack(
         [
-            diurnal_col,
-            downwind_wind_dry,
+            diur_t1_col,
+            downwind_wind_vpd,
             diurnal_front,
             is_front_edge,
             gauss_prox,
             core_persistence,
             fuel_wetness,
+            log_heat,
+            diur_delta_col,
+            vpd_col,
+            soil_col,
+            fuel_arr,
+            frp_centered,
+            ember_decay,
         ]
     )
     return np.hstack([base, extra])
+
 
