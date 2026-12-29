@@ -476,4 +476,62 @@ def test_r4_pending_cluster_outside_top_k_gets_weather_and_settles_non_void(tmp_
     assert settled[0]["cloud_data_status"] == "observed"
 
 
+def test_batch1_connected_components_keeps_cross_seam_fire_intact_and_t1_complete(tmp_path: Path):
+    """Distance-based clustering must keep a fire straddling a 0.16° seam unified and preserve cross-seam T1 pixels."""
+    from datetime import datetime, timedelta, timezone
+    from firespread.data.firms import FireDetection, extract_fire_clusters, filter_detections_in_window
+    from firespread.data.grid import detections_to_grids
+
+    # 0.16° seam lies at lat = -24.08 (since -24.08 / 0.16 = -150.5)
+    t0 = datetime(2026, 12, 27, 4, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(hours=11)
+    dets: list[FireDetection] = []
+    # 7 pixels just north of seam (-24.065) and 7 pixels just south of seam (-24.095) (~3.3 km apart < 5.5 km link_km)
+    for i in range(7):
+        dets.append(FireDetection("NOAA-20", -24.065 + 0.002 * i, 132.0 + 0.003 * i, t0, 45.0, "nominal", "D"))
+        dets.append(FireDetection("NOAA-21", -24.095 - 0.002 * i, 132.0 + 0.003 * i, t1, 60.0, "nominal", "N"))
+    clusters = extract_fire_clusters(dets, min_detections=10, min_passes=2, min_spread_km=1.0)
+    # Old fixed 0.16° bucketing split this into 2 clusters (each with only 1 pass -> 0 clusters!); connected components keeps 1!
+    assert len(clusters) == 1
+    assert clusters[0].total_detections == 14
+    assert len(clusters[0].passes) == 2
+
+    # Full-stream spatial T1 window must include a spot fire 4 km away even if it belongs to another source
+    spot = FireDetection("MODIS-Aqua", -24.035, 132.01, t1 + timedelta(minutes=30), 80.0, "85", "N")
+    t1_win = filter_detections_in_window(dets + [spot], -24.065, 132.0, t1)
+    g1, _ = detections_to_grids(t1_win, -24.065, 132.0)
+    assert sum(1 for row in g1 for v in row if v > 0.0) >= 2
+
+
+def test_batch1_rothermel_responds_to_horizon_rain_and_frp():
+    """Upgraded RothermelWind-CA must physically scale with horizon_hours, rainfall damping, and FRP intensity."""
+    from dataclasses import replace as dc_replace
+    from firespread.protocol import WeatherContext
+
+    rounds = _snapshot_rounds()
+    base_ch = _round_challenge(rounds[0])
+    miner = WindSlopePhysicsMiner(2, "hk_phys")
+
+    dry_wx = WeatherContext(
+        temp_c=36.0, rh_pct=18.0, wind_speed_kmh=24.0, wind_to_deg=110.0,
+        ux=22.5, uy=-8.2, cloud_cover_pct=5.0, precip_mm=0.0, antecedent_rain_72h_mm=0.0,
+    )
+    wet_wx = dc_replace(dry_wx, precip_mm=10.0, antecedent_rain_72h_mm=25.0)
+    g0 = base_ch.fire_grid_t0
+    low_frp = [[4.0 if v > 0 else 0.0 for v in row] for row in g0]
+    high_frp = [[250.0 if v > 0 else 0.0 for v in row] for row in g0]
+
+    p_6h = np.asarray(miner.predict_grid(dc_replace(base_ch, weather=dry_wx, horizon_hours=6.0)))
+    p_15h = np.asarray(miner.predict_grid(dc_replace(base_ch, weather=dry_wx, horizon_hours=15.0)))
+    p_dry = np.asarray(miner.predict_grid(dc_replace(base_ch, weather=dry_wx, horizon_hours=12.0)))
+    p_wet = np.asarray(miner.predict_grid(dc_replace(base_ch, weather=wet_wx, horizon_hours=12.0)))
+    p_low_frp = np.asarray(miner.predict_grid(dc_replace(base_ch, weather=dry_wx, frp_grid_t0=low_frp)))
+    p_high_frp = np.asarray(miner.predict_grid(dc_replace(base_ch, weather=dry_wx, frp_grid_t0=high_frp)))
+
+    assert float(p_15h.sum()) > float(p_6h.sum())
+    assert float(p_wet.sum()) < float(p_dry.sum()) * 0.85
+    assert float(p_high_frp.sum()) > float(p_low_frp.sum())
+
+
+
 

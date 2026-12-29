@@ -16,7 +16,7 @@
       "avg_log_loss": 0.18303,
       "avg_proper_loss": 0.13661,
       "pooled_skill_vs_climatology": 0.0318,
-      "normalized_weight": 0.2087
+      "normalized_weight": 0.2062
     },
     {
       "uid": 1,
@@ -27,18 +27,18 @@
       "avg_log_loss": 0.18653,
       "avg_proper_loss": 0.13922,
       "pooled_skill_vs_climatology": 0.0134,
-      "normalized_weight": 0.7596
+      "normalized_weight": 0.7554
     },
     {
       "uid": 2,
       "miner_name": "RothermelWind-CA",
       "model_family": "Rothermel-Inspired Wind & Terrain Advection",
       "rounds": 18,
-      "avg_brier": 0.05286,
-      "avg_log_loss": 0.18977,
-      "avg_proper_loss": 0.14123,
-      "pooled_skill_vs_climatology": -0.0008,
-      "normalized_weight": 0.0317
+      "avg_brier": 0.05279,
+      "avg_log_loss": 0.18976,
+      "avg_proper_loss": 0.14118,
+      "pooled_skill_vs_climatology": -0.0005,
+      "normalized_weight": 0.0385
     },
     {
       "uid": 4,

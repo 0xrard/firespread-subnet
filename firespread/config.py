@@ -29,6 +29,7 @@ AUSTRALIA_BOUNDS = RegionBounds(
 )
 
 # Direct, keyless NASA LANCE FIRMS active-fire CSV feeds (updated every ~10-20 min)
+# Combines NOAA-20 + NOAA-21 VIIRS (375m) with Aqua MODIS C6.1 (1km) to close orbital swath gaps.
 FIRMS_FEEDS_7D = (
     (
         "NOAA-20",
@@ -37,6 +38,10 @@ FIRMS_FEEDS_7D = (
     (
         "NOAA-21",
         "https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-21-viirs-c2/csv/J2_VIIRS_C2_Australia_NewZealand_7d.csv",
+    ),
+    (
+        "MODIS-Aqua",
+        "https://firms.modaps.eosdis.nasa.gov/data/active_fire/modis-c6.1/csv/MODIS_C6_1_Australia_NewZealand_7d.csv",
     ),
 )
 
@@ -48,6 +53,10 @@ FIRMS_FEEDS_24H = (
     (
         "NOAA-21",
         "https://firms.modaps.eosdis.nasa.gov/data/active_fire/noaa-21-viirs-c2/csv/J2_VIIRS_C2_Australia_NewZealand_24h.csv",
+    ),
+    (
+        "MODIS-Aqua",
+        "https://firms.modaps.eosdis.nasa.gov/data/active_fire/modis-c6.1/csv/MODIS_C6_1_Australia_NewZealand_24h.csv",
     ),
 )
 

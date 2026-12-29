@@ -23,6 +23,12 @@ class WindSlopePhysicsMiner(BaseFireMiner):
     def predict_grid(self, challenge: FireChallenge) -> list[list[float]]:
         n = challenge.grid_size
         g0 = np.asarray(challenge.fire_grid_t0, dtype=np.float64)
+        has_frp = bool(challenge.frp_grid_t0 and len(challenge.frp_grid_t0) == n)
+        if has_frp:
+            frp0 = np.asarray(challenge.frp_grid_t0, dtype=np.float64)
+            has_frp = float(np.max(frp0)) > 0.0
+        else:
+            frp0 = g0 * 50.0
         ys, xs = np.where(g0 > 0.0)
         if len(ys) == 0:
             return [[0.002] * n for _ in range(n)]
@@ -37,17 +43,30 @@ class WindSlopePhysicsMiner(BaseFireMiner):
         dry = float(np.clip((wx.temp_c - 10.0) / 35.0, 0.0, 1.0)) * (
             1.0 - float(np.clip(wx.rh_pct / 100.0, 0.0, 1.0))
         )
+        # Active precipitation + 72h antecedent fuel-moisture damping
+        rain_damp = math.exp(
+            -0.20 * max(0.0, float(wx.precip_mm))
+            - 0.035 * max(0.0, float(wx.antecedent_rain_72h_mm))
+        )
+        eff_dry = dry * rain_damp
+
+        # Horizon scaling relative to nominal 12h overpass gap (advection grows faster than isotropic diffusion)
+        h_ratio = float(np.clip(float(challenge.horizon_hours) / 12.0, 0.45, 1.5))
+        h_adv = h_ratio ** 0.50
+        h_diff = h_ratio ** 0.22
+
         wspd = max(0.0, float(wx.wind_speed_kmh))
         w_mag = math.hypot(wx.ux, wx.uy)
         dx_w = (wx.ux / w_mag) if w_mag > 1e-6 else 0.0
         dy_w = (wx.uy / w_mag) if w_mag > 1e-6 else 0.0
 
         # Rothermel-inspired anisotropic plume: aerodynamic wind-pressure drift + backing-fire suppression
-        drift = min(0.75, 0.0012 * (wspd ** 1.8) * (0.5 + 0.7 * dry))
-        sig_dw = 1.55 + 0.40 * min(1.5, wspd / 20.0)
-        sig_uw = max(0.85, 1.38 - 0.018 * wspd)
-        sig_perp = max(1.12, 1.48 - 0.011 * wspd)
+        drift = min(0.85, 0.00125 * (wspd ** 1.8) * (0.5 + 0.7 * eff_dry) * h_adv)
+        sig_dw = (1.56 + 0.42 * min(1.5, wspd / 20.0)) * h_diff
+        sig_uw = max(0.85, (1.36 - 0.019 * wspd) * h_diff)
+        sig_perp = max(1.10, (1.46 - 0.012 * wspd) * h_diff)
 
+        log_ref_frp = math.log1p(50.0)
         heat = np.zeros((n, n), dtype=np.float64)
         for fy, fx in zip(ys, xs):
             ry = (yy - fy) - drift * dy_w
@@ -56,13 +75,20 @@ class WindSlopePhysicsMiner(BaseFireMiner):
             perp = -rx * dy_w + ry * dx_w
             sig_par = np.where(par >= 0.0, sig_dw, sig_uw)
             slope_boost = 1.0 + 0.25 * np.clip((elev - elev[fy, fx]) / 120.0, -0.3, 0.8)
-            heat += slope_boost * np.exp(-0.5 * ((par / sig_par) ** 2 + (perp / sig_perp) ** 2))
+            if has_frp:
+                local_frp = max(0.0, float(frp0[fy, fx]))
+                frp_boost = float(np.clip(1.0 + 0.055 * (math.log1p(local_frp) - log_ref_frp), 0.82, 1.25))
+            else:
+                frp_boost = 1.0
+            heat += slope_boost * frp_boost * np.exp(-0.5 * ((par / sig_par) ** 2 + (perp / sig_perp) ** 2))
 
-        env_gain = 0.095 + 0.075 * dry + 0.012 * min(2.0, wspd / 15.0)
-        probs = 0.004 + 0.88 * (1.0 - np.exp(-env_gain * heat))
+        env_gain = (0.095 + 0.075 * eff_dry + 0.012 * min(2.0, wspd / 15.0)) * (0.70 + 0.30 * rain_damp)
+        # Calibrated outer-ROI ember-spotting floor (0.007) prevents LogLoss blow-up on distant spotting
+        spotting_floor = 0.007 * (0.55 + 0.45 * rain_damp)
+        probs = spotting_floor + (0.88 - spotting_floor) * (1.0 - np.exp(-env_gain * heat))
         probs = np.where(
             g0 > 0.0,
-            np.clip(0.20 + 0.12 * np.log1p(heat) + 0.08 * dry, 0.16, 0.74),
+            np.clip((0.20 + 0.12 * np.log1p(heat) + 0.08 * eff_dry) * (0.65 + 0.35 * rain_damp), 0.14, 0.74),
             probs,
         )
         probs = apply_land_mask(np.clip(probs, 0.002, 0.90), challenge)

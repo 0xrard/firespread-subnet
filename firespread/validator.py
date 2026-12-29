@@ -14,13 +14,21 @@ Post-audit hardened (B-01, B-02, A1-A5, B-09, B-12, B-13):
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from firespread.chain import BittensorChainClient, WeightSubmissionResult, validate_axon_endpoint
 from firespread.config import CELL_SIZE_KM, CLOUD_VOID_THRESHOLD_PCT, GRID_SIZE
-from firespread.data.firms import FireCluster, extract_fire_clusters, fetch_firms_detections
+from firespread.data.firms import (
+    FireCluster,
+    FireDetection,
+    extract_fire_clusters,
+    fetch_firms_detections,
+    filter_detections_in_window,
+    km_offsets,
+)
 from firespread.data.geocode import resolve_location_name
 from firespread.data.grid import detections_cell_anchors, detections_to_grids
 from firespread.data.weather import (
@@ -260,14 +268,25 @@ class FireSpreadValidator:
         weather_map: dict[tuple[float, float], dict[datetime, dict[str, float]]],
         cur_block: int | None = None,
         distance_rates: tuple[tuple[float, float], ...] | None = None,
+        all_detections: list[FireDetection] | None = None,
     ) -> list[RoundSettlement]:
-        """Settle pre-committed live challenges once a matching T1 NASA VIIRS overpass arrives (B-01)."""
+        """Settle pre-committed live challenges once a matching T1 NASA VIIRS/MODIS overpass arrives (B-01)."""
         clusters_by_id = {c.cluster_id: c for c in clusters}
         settled_out: list[RoundSettlement] = []
         expected_uids = self.all_known_uids()
 
         for ch, receipts, entry in self.receipt_store.get_pending_challenges_with_receipts():
             c = clusters_by_id.get(ch.cluster_id)
+            if c is None and clusters:
+                # Proximity fallback so legacy pending rounds never orphan if split boxes merged
+                best_c = None
+                best_km = 14.0
+                for cand in clusters:
+                    d_km = math.hypot(*km_offsets(cand.center_lat, cand.center_lon, ch.center_lat, ch.center_lon))
+                    if d_km <= best_km:
+                        best_km = d_km
+                        best_c = cand
+                c = best_c
             if c is None:
                 continue
             t0_dt = datetime.fromisoformat(ch.t0_utc)
@@ -290,7 +309,12 @@ class FireSpreadValidator:
                 self.receipt_store.mark_settled(ch.round_id, [], {"voided": True, "reason": "no_pre_outcome_receipts"})
                 continue
 
-            g1, _ = detections_to_grids(t1_pass.detections, ch.center_lat, ch.center_lon)
+            t1_dets = (
+                filter_detections_in_window(all_detections, ch.center_lat, ch.center_lon, t1_pass.dt)
+                if all_detections
+                else []
+            ) or t1_pass.detections
+            g1, _ = detections_to_grids(t1_dets, ch.center_lat, ch.center_lon)
             wx_series = (
                 weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)))
                 or weather_map.get((round(ch.center_lat, 3), round(ch.center_lon, 3)))
@@ -397,6 +421,7 @@ class FireSpreadValidator:
             clusters=clusters,
             weather_map=weather_map,
             cur_block=cur_block,
+            all_detections=detections,
         )
 
         per_miner_brier: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
@@ -464,7 +489,8 @@ class FireSpreadValidator:
 
                 lat0, lon0 = p0.centroid
                 g0, frp0 = detections_to_grids(p0.detections, lat0, lon0)
-                g1, _ = detections_to_grids(p1.detections, lat0, lon0)
+                p1_dets = filter_detections_in_window(detections, lat0, lon0, p1.dt) or p1.detections
+                g1, _ = detections_to_grids(p1_dets, lat0, lon0)
                 t0_anchors = detections_cell_anchors(p0.detections, lat0, lon0)
                 gap_h = (p1.dt - p0.dt).total_seconds() / 3600.0
                 wx = summarize_weather_window(wx_series, p0.dt, p1.dt)

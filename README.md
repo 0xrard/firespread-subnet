@@ -11,7 +11,7 @@
 **Live Zero-Wallet Demo (30-Second Judge Walkthrough):** https://firespread-subnet-agjc.vercel.app/  
 **Pitch & Go-To-Market Brief:** [docs/PITCH.md](docs/PITCH.md)  
 **Phase-1 Active Season Launch Region:** Australia (Mainland + Tasmania — global coordinate-agnostic protocol)  
-**Data Sources (100% Open & Keyless):** NASA LANCE FIRMS VIIRS 375m (`NOAA-20` + `NOAA-21`) & Open-Meteo Weather + 90m Copernicus DEM Elevation.
+**Data Sources (100% Open & Keyless):** NASA LANCE FIRMS VIIRS 375m (`NOAA-20` + `NOAA-21`) + MODIS-Aqua 1km & Open-Meteo Weather + 90m Copernicus DEM Elevation.
 
 ---
 
@@ -40,7 +40,7 @@ Wildfire dynamics vary dramatically by local fuel, slope, wind shifts, and atmos
 6. **Robust Anti-Sybil Consensus with Cluster-Level Trust & Per-Miner Fault Isolation (`A5` + `B-08`):** Cold-start consensus defaults to calibrated 4-bin climatology; ALL consensus grids are clipped to `[0, 0.92]` and ocean-masked; consensus groups similar deviating miners into clusters, applies a non-lifting **per-cluster cap of `0.35`** (consensus-only), and scales trust at **cluster level** (`1 - (1 - 0.14) / n_eff_cluster²`, gated by top-2 cluster agreement) anchored to calibrated climatology before weighted-median aggregation—so lone all-ones (`25/441`), `w_atk >= 0.25` (`9/441`), and `3/5/10` Sybil-only coalitions (`9/441` = baseline) cannot flood the map, while independent honest miners drive the public map. Invalid-grid submissions receive `0.0` weight and duplicate UIDs are dropped per-miner without aborting the round.
 7. **Hardened Two-Way `sr25519` Network Protocol (`firespread/v2`, `B-03/04/06/07`):** Fail-closed validator allowlist (`None` or empty returns `HTTP 401`), canonical int/float `challenge_hash` normalization, pure ASGI streaming `256 KB` body cap (aborts oversized chunked streams mid-flight with `HTTP 413`), strict `21×21` finite matrix validation (`elevation_grid=[]` returns `HTTP 422`), **IP-pinned DNS resolution** (resolves and validates public IPs once, then connects directly to the pinned IP with `Host`/SNI headers and `follow_redirects=False` to prevent TOCTOU DNS rebinding) + clean port `1..65535` rejection, `4.0 s` hard timeout, explicit `source="missing"` records (zero silent local fallback), and `--allow-private-endpoints` opt-in for local dev.
 
-**Measured residual limitations (after four adversarial audit rounds; numbers are lab measurements, not guarantees):** (i) *Anti-Sybil smooth-noise (A3):* after Round 4, a `k=4` spatially smooth-noise clone coalition (amplitude `0.10`) totals a multiplier of `0.988` (was `1.478` after Round 3; amplitude `0.15` still reaches `1.263`), and its settle share against 3 honest reference miners was `57.3%` — a share inflated by weak honest-miner EMA denominators; splitting does not pay in absolute EMA (coalition `0.00518` vs a single smooth clone `0.01179`). (ii) *Consensus without honest miners (A5):* after Round 4, `3/5/10` equal-EMA Sybil miners with no honest weighted miner present collapse to the climatology baseline (`9/441` high-risk cells, was `441/441`); a single all-ones miner reaches `25/441`. Very unevenly weighted honest miners still shrink toward the baseline. (iii) *Reference-miner strength (A1):* the reference miners are lightweight and only modestly above the baseline — on the older 17-round snapshot pooled skill was ML `+0.007` (`2/17` rounds `score > 0`) and physics `-0.013` (`0/17`); on the current 18-round snapshot iso `+0.023` (`1/18`), ML `+0.039` (`4/18`), physics `+0.063` (`2/18`) under the audit's pooled-skill measurement (the walk-forward benchmark below reports its own pooled proper skill: iso `+3.18%`, EmberML `+1.34%`, Rothermel `-0.08%`).
+**Measured residual limitations (after four adversarial audit rounds; numbers are lab measurements, not guarantees):** (i) *Anti-Sybil smooth-noise (A3):* after Round 4, a `k=4` spatially smooth-noise clone coalition (amplitude `0.10`) totals a multiplier of `0.988` (was `1.478` after Round 3; amplitude `0.15` still reaches `1.263`), and its settle share against 3 honest reference miners was `57.3%` — a share inflated by weak honest-miner EMA denominators; splitting does not pay in absolute EMA (coalition `0.00518` vs a single smooth clone `0.01179`). (ii) *Consensus without honest miners (A5):* after Round 4, `3/5/10` equal-EMA Sybil miners with no honest weighted miner present collapse to the climatology baseline (`9/441` high-risk cells, was `441/441`); a single all-ones miner reaches `25/441`. Very unevenly weighted honest miners still shrink toward the baseline. (iii) *Reference-miner strength (A1):* the reference miners are lightweight and only modestly above the baseline — on the older 17-round snapshot pooled skill was ML `+0.007` (`2/17` rounds `score > 0`) and physics `-0.013` (`0/17`); on the current 18-round snapshot iso `+0.023` (`1/18`), ML `+0.039` (`4/18`), physics `+0.063` (`2/18`) under the audit's pooled-skill measurement (the walk-forward benchmark below reports its own pooled proper skill: iso `+3.18%`, EmberML `+1.34%`, Rothermel `-0.05%`).
 
 **Snapshot provenance:** `data/firespread_snapshot.json` and `web/public/data/firespread_snapshot.json` are a **historical artifact dated `2026-12-25T18:43:18Z`** (18 verified rounds), not a fresh live cycle. Its timestamps were normalized to a single `Z` format and its leaderboard converted to the current format (`avg_skill_vs_static = 0.0` because the snapshot contains no live pre-committed rounds, with bootstrap skill reported separately as `diagnostic_bootstrap_skill`); `ema_score`, `normalized_weight`, and `rounds_scored` remain the historical values recorded at generation time. Regenerating a fresh snapshot requires a live validator cycle (NASA FIRMS + Open-Meteo + DEM + chain inputs that are not contained in the artifact).
 
@@ -59,8 +59,8 @@ firespread/
 │   ├── network.py          # Two-way bound sr25519 auth (fail-closed), IP-pinned anti-DNS-rebinding client, monotonic arrival, 4.0s timeout
 │   ├── miner_server.py     # Hardened FastAPI miner node (pure ASGI streaming 256 KB cap -> 413, 21x21 validation, rate limit, fail-closed auth)
 │   ├── storage.py          # Supabase REST sync (safe cluster_id prune + strict status check) + strict allow_nan=False snapshot export
-│   ├── validator.py        # Idempotent live round registration, pre-outcome settlement, diagnostic bootstrap (weight=0), zero-lookahead refit
-│   ├── data/               # Keyless NASA FIRMS VIIRS (fault-isolated), Open-Meteo + T1 cloud check, <=5.5 km 90m DEM (10m land fallback)
+│   ├── validator.py        # Idempotent live round registration, pre-outcome settlement, cross-seam T1 truth, zero-lookahead refit
+│   ├── data/               # Keyless NASA FIRMS VIIRS 375m + MODIS-Aqua 1km (connected-component clustering), Open-Meteo + T1 cloud check, 90m DEM
 │   └── miners/             # 4 lightweight reference miners (EmberML HistGBM, Rothermel-inspired advection, Gaussian Isotropic, Lazy)
 ├── scripts/
 │   ├── register_testnet_subnet.py  # Registers Testnet NetUID + miners + subnet identity
@@ -77,6 +77,7 @@ firespread/
 ├── tests/
 │   ├── test_scoring.py                   # Proper scoring, soft arrival copycat, quadratic Sybil, cloud voiding & ocean mask tests
 │   ├── test_network_protocol.py          # Two-way sr25519 HTTP miner, anti-spoofing & live TCP validator tests
+│   ├── test_r4_regressions.py            # Round 4 A3/A5/A1 regressions, live cycle stability, connected clustering & physics tests
 │   └── test_security_audit_regressions.py # Round 1 + Round 2 + Round 3 security audit regression suite (B-01..B-13, A1..A5, §2.11)
 ├── data/firespread_snapshot.json & web/public/data/firespread_snapshot.json  # Historical 2026-12-25T18:43:18Z real NASA VIIRS snapshot (18 rounds; see Snapshot provenance)
 ├── supabase/schema.sql     # Idempotent Postgres schema + FORCE RLS + write revocation for anon/authenticated
@@ -93,7 +94,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# Run full test suite (45/45: scoring, two-way sr25519 HTTP protocol & Round 1–4 security regressions)
+# Run full test suite (51/51: scoring, two-way sr25519 HTTP protocol, Round 1–4 security & pipeline regressions)
 NO_PROXY=127.0.0.1,localhost pytest -v
 
 # Run reproducible offline walk-forward benchmark on committed 2026-12-25T18:43:18Z real NASA VIIRS passes
