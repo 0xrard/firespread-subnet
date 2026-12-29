@@ -1,5 +1,23 @@
 import { createClient } from "@supabase/supabase-js";
-import type { FireSpreadSnapshot } from "./types";
+import type { FireSpreadSnapshot, VerifiedRound } from "./types";
+
+function dedupeVerifiedRounds(rounds: VerifiedRound[]): VerifiedRound[] {
+  const byEvent = new Map<string, VerifiedRound>();
+  for (const r of rounds) {
+    const key = `${r.cluster_id}|${(r.t0_utc || "").slice(0, 16)}`;
+    const prev = byEvent.get(key);
+    if (!prev) {
+      byEvent.set(key, r);
+      continue;
+    }
+    const rIsLive = r.settlement_mode === "pre_committed" || r.round_id.startsWith("LIVE-");
+    const prevIsLive = prev.settlement_mode === "pre_committed" || prev.round_id.startsWith("LIVE-");
+    if (rIsLive && !prevIsLive) {
+      byEvent.set(key, r);
+    }
+  }
+  return Array.from(byEvent.values()).sort((a, b) => (b.t1_utc || "").localeCompare(a.t1_utc || ""));
+}
 
 export async function loadFireSpreadData(): Promise<{
   data: FireSpreadSnapshot;
@@ -11,17 +29,35 @@ export async function loadFireSpreadData(): Promise<{
   if (url && anonKey) {
     try {
       const supabase = createClient(url, anonKey);
-      const [statusRes, lbRes, liveRes, roundsRes] = await Promise.all([
+      const [statusRes, lbRes, liveRes, liveRoundsRes] = await Promise.all([
         supabase.from("subnet_status").select("*").eq("id", 1).maybeSingle(),
         supabase.from("miner_leaderboard").select("*").order("normalized_weight", { ascending: false }),
         supabase.from("live_forecasts").select("payload").order("max_frp", { ascending: false }).limit(12),
-        supabase.from("verified_rounds").select("payload").order("t1_utc", { ascending: false }).limit(24),
+        supabase
+          .from("verified_rounds")
+          .select("payload")
+          .like("round_id", "LIVE-%")
+          .order("t1_utc", { ascending: false })
+          .limit(24),
       ]);
 
       if (statusRes.data && liveRes.data && liveRes.data.length > 0) {
-        const verifiedRounds = (roundsRes.data || []).map(
+        let rawRounds = (liveRoundsRes.data || []).map(
           (r: { payload: unknown }) => r.payload
-        ) as FireSpreadSnapshot["verified_rounds"];
+        ) as VerifiedRound[];
+        // Cold-start fallback if fewer than 6 live pre_committed rounds exist yet
+        if (rawRounds.length < 6) {
+          const fallbackRes = await supabase
+            .from("verified_rounds")
+            .select("payload")
+            .order("t1_utc", { ascending: false })
+            .limit(24);
+          rawRounds = [
+            ...rawRounds,
+            ...((fallbackRes.data || []).map((r: { payload: unknown }) => r.payload) as VerifiedRound[]),
+          ];
+        }
+        const verifiedRounds = dedupeVerifiedRounds(rawRounds).slice(0, 24);
         const validRoundsCount = verifiedRounds.filter((r) => !r.voided).length;
         const voidedRoundsCount = verifiedRounds.filter((r) => r.voided).length;
 
@@ -58,6 +94,7 @@ export async function loadFireSpreadData(): Promise<{
     throw new Error(`Failed to load FireSpread snapshot (${resp.status})`);
   }
   const data = (await resp.json()) as FireSpreadSnapshot;
+  data.verified_rounds = dedupeVerifiedRounds(data.verified_rounds || []);
   return { data, source: "snapshot" };
 }
 

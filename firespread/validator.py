@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from firespread.chain import BittensorChainClient, WeightSubmissionResult, validate_axon_endpoint
-from firespread.config import CELL_SIZE_KM, GRID_SIZE
+from firespread.config import CELL_SIZE_KM, CLOUD_VOID_THRESHOLD_PCT, GRID_SIZE
 from firespread.data.firms import FireCluster, extract_fire_clusters, fetch_firms_detections
 from firespread.data.geocode import resolve_location_name
 from firespread.data.grid import detections_cell_anchors, detections_to_grids
@@ -395,71 +395,98 @@ class FireSpreadValidator:
                     per_miner_brier.setdefault(ms.uid, []).append(ms.brier_score)
                     per_miner_skill.setdefault(ms.uid, []).append(ms.skill_vs_static)
 
-        # 1B. Historical walk-forward bootstrap (diagnostic-only: reward_enabled=False, weight=0.0!)
-        # NEVER queries remote HTTP endpoints and NEVER awards live EMA/weights (B-01 #1).
+        # 1B. Walk-forward 7-day history reconstruction (zero-lookahead) + cold-start bootstrap.
+        # - Always rehydrates completed non-occluded (p0 -> p1) pairs into `past_challenges` so EmberML
+        #   and empirical climatology retain a balanced day+night 7d window across stateless cron runs
+        #   (strictly filtered by T1 <= T0 and T1 <= now_utc before every fit — zero lookahead).
+        # - Emits diagnostic `historical_bootstrap` settlements (reward_enabled=False, weight=0.0) ONLY
+        #   during cold-start (< 4 live pre_committed rounds) and NEVER duplicates any LIVE-* or HIST-*
+        #   event for the same (cluster_id, t0_utc). NEVER queries remote HTTP endpoints (B-01 #1).
         ml_miners = [m for m in self.miners if isinstance(m, CalibratedSpatioMLMiner)]
-        if allow_historical_bootstrap:
-            raw_pairs: list[tuple[datetime, FireCluster, FireChallenge, list[list[float]], str, dict[str, list[float]]]] = []
-            for c in top_clusters:
-                wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
-                loc_name = location_map[c.cluster_id]
-                pair_count = 0
-                for i in range(len(c.passes) - 1):
-                    p0 = c.passes[i]
-                    if len(p0.detections) < 3:
-                        continue
-                    p1 = None
-                    for j in range(i + 1, len(c.passes)):
-                        gap_h = (c.passes[j].dt - p0.dt).total_seconds() / 3600.0
-                        if 5.0 <= gap_h <= 16.0:
-                            p1 = c.passes[j]
-                            break
-                    if p1 is None:
-                        continue
+        live_rounds_completed = max(self.miner_round_counts.values(), default=0)
+        emit_bootstrap = bool(allow_historical_bootstrap and live_rounds_completed < 4)
 
-                    hist_key = f"HIST-{c.cluster_id}-{p0.dt.strftime('%Y%m%d%H%M')}"
-                    if self.receipt_store.is_settled(hist_key):
-                        continue
-
-                    lat0, lon0 = p0.centroid
-                    g0, frp0 = detections_to_grids(p0.detections, lat0, lon0)
-                    g1, _ = detections_to_grids(p1.detections, lat0, lon0)
-                    t0_anchors = detections_cell_anchors(p0.detections, lat0, lon0)
-                    gap_h = (p1.dt - p0.dt).total_seconds() / 3600.0
-                    wx = summarize_weather_window(wx_series, p0.dt, p1.dt)
-                    ch = FireChallenge(
-                        round_id=hist_key,
-                        cluster_id=c.cluster_id,
-                        region=c.region,
-                        center_lat=lat0,
-                        center_lon=lon0,
-                        t0_utc=format_utc_z(p0.dt),
-                        horizon_hours=gap_h,
-                        grid_size=GRID_SIZE,
-                        cell_size_km=CELL_SIZE_KM,
-                        fire_grid_t0=g0,
-                        frp_grid_t0=frp0,
-                        elevation_grid=[],
-                        weather=wx,
-                        active_pixel_count=len(p0.detections),
-                        max_frp=p0.max_frp,
-                        location_name=loc_name,
-                        netuid=netuid_val,
-                        validator_hotkey=val_hk,
-                    )
-                    raw_pairs.append((p0.dt, c, ch, g1, format_utc_z(p1.dt), t0_anchors))
-                    pair_count += 1
-                    if pair_count >= 3:
+        raw_pairs: list[
+            tuple[datetime, FireCluster, FireChallenge, list[list[float]], str, dict[str, list[float]], float, str, bool]
+        ] = []
+        for c in top_clusters:
+            wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
+            loc_name = location_map[c.cluster_id]
+            cluster_pairs: list[
+                tuple[datetime, FireCluster, FireChallenge, list[list[float]], str, dict[str, list[float]], float, str, bool]
+            ] = []
+            for i in range(len(c.passes) - 1):
+                p0 = c.passes[i]
+                if len(p0.detections) < 3:
+                    continue
+                p1 = None
+                for j in range(i + 1, len(c.passes)):
+                    gap_h = (c.passes[j].dt - p0.dt).total_seconds() / 3600.0
+                    if 5.0 <= gap_h <= 16.0:
+                        p1 = c.passes[j]
                         break
+                if p1 is None:
+                    continue
 
-            raw_pairs.sort(key=lambda item: item[0])
-            selected_pairs = raw_pairs[-max_verified_rounds:]
-            for _, _, ch, _, _, _ in selected_pairs:
-                ch.elevation_grid = fetch_elevation_grid(ch.center_lat, ch.center_lon, fire_grid_t0=ch.fire_grid_t0)
+                hist_key = f"HIST-{c.cluster_id}-{p0.dt.strftime('%Y%m%d%H%M')}"
+                t0_iso = format_utc_z(p0.dt)
+                already_recorded = self.receipt_store.is_settled(hist_key) or self.receipt_store.has_cluster_t0_round(
+                    c.cluster_id, t0_iso
+                )
+                t1_cloud, cloud_status = summarize_cloud_at_t1(wx_series, p1.dt)
+                # Skip cloud-occluded pairs when we aren't emitting a bootstrap void record
+                if (not emit_bootstrap or already_recorded) and (
+                    cloud_status == "unknown" or t1_cloud > CLOUD_VOID_THRESHOLD_PCT
+                ):
+                    continue
 
-            expected_uids = self.all_known_uids()
-            expected_meta = self._expected_miner_meta()
-            for _, _, ch, gt_grid, t1_iso, t0_anchors in selected_pairs:
+                lat0, lon0 = p0.centroid
+                g0, frp0 = detections_to_grids(p0.detections, lat0, lon0)
+                g1, _ = detections_to_grids(p1.detections, lat0, lon0)
+                t0_anchors = detections_cell_anchors(p0.detections, lat0, lon0)
+                gap_h = (p1.dt - p0.dt).total_seconds() / 3600.0
+                wx = summarize_weather_window(wx_series, p0.dt, p1.dt)
+                ch = FireChallenge(
+                    round_id=hist_key,
+                    cluster_id=c.cluster_id,
+                    region=c.region,
+                    center_lat=lat0,
+                    center_lon=lon0,
+                    t0_utc=t0_iso,
+                    horizon_hours=gap_h,
+                    grid_size=GRID_SIZE,
+                    cell_size_km=CELL_SIZE_KM,
+                    fire_grid_t0=g0,
+                    frp_grid_t0=frp0,
+                    elevation_grid=[],
+                    weather=wx,
+                    active_pixel_count=len(p0.detections),
+                    max_frp=p0.max_frp,
+                    location_name=loc_name,
+                    netuid=netuid_val,
+                    validator_hotkey=val_hk,
+                )
+                cluster_pairs.append(
+                    (p0.dt, c, ch, g1, format_utc_z(p1.dt), t0_anchors, t1_cloud, cloud_status, already_recorded)
+                )
+            # Keep the 4 most recent day+night pairs per cluster so ML sees recent diurnal balance
+            raw_pairs.extend(cluster_pairs[-4:])
+
+        raw_pairs.sort(key=lambda item: item[0])
+        history_cap = max(max_verified_rounds, 24)
+        selected_pairs = raw_pairs[-history_cap:]
+        for _, _, ch, _, _, _, _, _, _ in selected_pairs:
+            ch.elevation_grid = fetch_elevation_grid(ch.center_lat, ch.center_lon, fire_grid_t0=ch.fire_grid_t0)
+
+        expected_uids = self.all_known_uids()
+        expected_meta = self._expected_miner_meta()
+        emitted_boot = 0
+        for _, _, ch, gt_grid, t1_iso, t0_anchors, t1_cloud, cloud_status, already_recorded in selected_pairs:
+            t1_dt = datetime.fromisoformat(t1_iso)
+            if t1_dt.tzinfo is None:
+                t1_dt = t1_dt.replace(tzinfo=timezone.utc)
+
+            if emit_bootstrap and not already_recorded and emitted_boot < max_verified_rounds:
                 # Strict zero-lookahead: only include prior pairs whose T1 <= current T0
                 ch_t0_dt = datetime.fromisoformat(ch.t0_utc)
                 if ch_t0_dt.tzinfo is None:
@@ -486,52 +513,62 @@ class FireSpreadValidator:
 
                 # B-01: Historical pairs NEVER query remote HTTP endpoints & NEVER earn reward/weights!
                 forecasts = self._collect_forecasts(ch, allow_remote=False, allow_local=True)
-                if not forecasts:
-                    continue
+                if forecasts:
+                    commit_blk = None
+                    settle_blk = None
+                    if cur_block is not None:
+                        commit_blk = max(1, cur_block - int((now_utc - ch_t0_dt).total_seconds() // 12))
+                        settle_blk = max(1, cur_block - int((now_utc - t1_dt).total_seconds() // 12))
 
-                commit_blk = None
-                settle_blk = None
-                t1_dt = datetime.fromisoformat(t1_iso)
-                if t1_dt.tzinfo is None:
-                    t1_dt = t1_dt.replace(tzinfo=timezone.utc)
-                if cur_block is not None:
-                    commit_blk = max(1, cur_block - int((now_utc - ch_t0_dt).total_seconds() // 12))
-                    settle_blk = max(1, cur_block - int((now_utc - t1_dt).total_seconds() // 12))
+                    settlement, _ = settle_round(
+                        challenge=ch,
+                        forecasts=forecasts,
+                        ground_truth_grid_t1=gt_grid,
+                        t1_utc=t1_iso,
+                        prior_ema_scores=self.ema_scores,
+                        cloud_cover_pct=t1_cloud,
+                        cloud_data_status=cloud_status,
+                        commit_block=commit_blk,
+                        settle_block=settle_blk,
+                        distance_rates=clim_rates,
+                        pooled_stats=None,
+                        miner_round_counts=None,
+                        expected_uids=expected_uids,
+                        expected_miner_meta=expected_meta,
+                        commit_block_estimated=(cur_block is not None),
+                        settlement_mode="historical_bootstrap",
+                        reward_enabled=False,
+                    )
+                    settlement.t0_anchors = t0_anchors
+                    verified_rounds.append(settlement)
+                    emitted_boot += 1
+                    self.receipt_store.mark_settled(
+                        ch.round_id,
+                        [fc.uid for fc in forecasts],
+                        {"t1_utc": t1_iso, "voided": settlement.voided, "mode": "historical_bootstrap"},
+                    )
 
-                settlement, _ = settle_round(
-                    challenge=ch,
-                    forecasts=forecasts,
-                    ground_truth_grid_t1=gt_grid,
-                    t1_utc=t1_iso,
-                    prior_ema_scores=self.ema_scores,
-                    commit_block=commit_blk,
-                    settle_block=settle_blk,
-                    distance_rates=clim_rates,
-                    pooled_stats=None,
-                    miner_round_counts=None,
-                    expected_uids=expected_uids,
-                    expected_miner_meta=expected_meta,
-                    commit_block_estimated=(cur_block is not None),
-                    settlement_mode="historical_bootstrap",
-                    reward_enabled=False,
+                    if not settlement.voided:
+                        past_challenges.append((t1_dt, ch))
+                        past_truths.append(gt_grid)
+                        past_t0s.append(ch.fire_grid_t0)
+                        past_elevs.append(ch.elevation_grid or None)
+                        for ms in settlement.miner_scores:
+                            if ms.source == "missing":
+                                continue
+                            bootstrap_skill.setdefault(ms.uid, []).append(ms.skill_vs_static)
+            else:
+                # Rehydrate completed non-occluded, non-static historical pairs for zero-lookahead ML/climatology fitting
+                has_change = any(
+                    ch.fire_grid_t0[y][x] != gt_grid[y][x]
+                    for y in range(GRID_SIZE)
+                    for x in range(GRID_SIZE)
                 )
-                settlement.t0_anchors = t0_anchors
-                verified_rounds.append(settlement)
-                self.receipt_store.mark_settled(
-                    ch.round_id,
-                    [fc.uid for fc in forecasts],
-                    {"t1_utc": t1_iso, "voided": settlement.voided, "mode": "historical_bootstrap"},
-                )
-
-                if not settlement.voided:
+                if cloud_status != "unknown" and t1_cloud <= CLOUD_VOID_THRESHOLD_PCT and has_change:
                     past_challenges.append((t1_dt, ch))
                     past_truths.append(gt_grid)
                     past_t0s.append(ch.fire_grid_t0)
                     past_elevs.append(ch.elevation_grid or None)
-                    for ms in settlement.miner_scores:
-                        if ms.source == "missing":
-                            continue
-                        bootstrap_skill.setdefault(ms.uid, []).append(ms.skill_vs_static)
 
         self._sync_state_to_store()
 

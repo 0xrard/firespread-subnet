@@ -160,6 +160,28 @@ class ValidatorReceiptStore:
             return True
         return self._event_key(cluster_id, t0_utc, horizon_hours) in self.settled_event_keys
 
+    def has_cluster_t0_round(self, cluster_id: str, t0_utc: str) -> bool:
+        """True if ANY LIVE-* or HIST-* round for this (cluster_id, t0_utc) is settled or pending."""
+        try:
+            ts = _parse_utc(t0_utc).strftime("%Y%m%d%H%M")
+        except Exception:
+            ts = str(t0_utc)
+        ev_prefix = f"{cluster_id}|{ts}|"
+        hist_id = f"HIST-{cluster_id}-{ts}"
+        live_prefix = f"LIVE-{cluster_id}-{ts}"
+        if hist_id in self.settled_rounds:
+            return True
+        if any(k.startswith(ev_prefix) for k in self.settled_event_keys):
+            return True
+        if any(rid.startswith(live_prefix) for rid in self.settled_rounds):
+            return True
+        for rid, entry in self.pending_rounds.items():
+            if rid.startswith(live_prefix):
+                return True
+            if str(entry.get("event_key", "")).startswith(ev_prefix):
+                return True
+        return False
+
     def get_pending_challenge(
         self,
         round_id: str,

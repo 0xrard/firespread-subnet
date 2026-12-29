@@ -59,27 +59,50 @@ function modelPlainCaption(
   }
   const mf = live.miner_forecasts.find((m) => m.uid === selectedUid);
   if (!mf) return "";
-  if (mf.weight === 0) {
-    return `${mf.miner_name} (0% weight — auto-eliminated): assumes fire won't move, so spread zones vanish.`;
+  const lower = mf.miner_name.toLowerCase();
+  const wtLabel =
+    mf.weight === 0
+      ? lower.includes("lazy")
+        ? "0% weight — auto-eliminated"
+        : "0% weight — below +1% pooled gate"
+      : `${Math.round(mf.weight * 100)}% weight`;
+  if (lower.includes("lazy")) {
+    return `${mf.miner_name} (${wtLabel}): assumes fire won't move, so spread zones vanish.`;
   }
-  if (mf.miner_name.toLowerCase().includes("ember")) {
-    return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): ML model trained on prior Australian NASA passes.`;
+  if (lower.includes("ember")) {
+    return `${mf.miner_name} (${wtLabel}): ML model trained on prior Australian NASA passes.`;
   }
-  if (mf.miner_name.toLowerCase().includes("rothermel")) {
-    return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): physics model pushing spread along wind & uphill slopes.`;
+  if (lower.includes("rothermel")) {
+    return `${mf.miner_name} (${wtLabel}): physics model pushing spread along wind & uphill slopes.`;
   }
-  if (mf.miner_name.toLowerCase().includes("isotropic")) {
-    return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): spreads evenly in all directions, ignoring wind.`;
+  if (lower.includes("isotropic")) {
+    return `${mf.miner_name} (${wtLabel}): spreads evenly in all directions, ignoring wind.`;
   }
-  return `${mf.miner_name} (${Math.round(mf.weight * 100)}% weight): competing fire spread model.`;
+  return `${mf.miner_name} (${wtLabel}): competing fire spread model.`;
 }
 
 function shortModelChipName(name: string, weight: number): string {
-  if (weight === 0) return "Lazy (0%)";
-  if (name.toLowerCase().includes("ember")) return "EmberML";
-  if (name.toLowerCase().includes("rothermel")) return "Wind Physics";
-  if (name.toLowerCase().includes("isotropic")) return "Radial";
-  return name.split("-")[0];
+  const lower = name.toLowerCase();
+  const suffix = weight === 0 ? " (0%)" : "";
+  if (lower.includes("lazy")) return `Lazy${suffix}`;
+  if (lower.includes("ember")) return `EmberML${suffix}`;
+  if (lower.includes("rothermel")) return `Wind Physics${suffix}`;
+  if (lower.includes("isotropic")) return `Radial${suffix}`;
+  return `${name.split("-")[0]}${suffix}`;
+}
+
+function formatSkillDelta(skill: number): { isBaseline: boolean; positive: boolean; text: string } {
+  if (Math.abs(skill) < 0.0005) {
+    return { isBaseline: true, positive: false, text: "Baseline" };
+  }
+  const pct = skill * 100;
+  const positive = pct > 0;
+  const mag = Math.abs(pct) < 1 ? Math.abs(pct).toFixed(1) : Math.round(Math.abs(pct)).toString();
+  return {
+    isBaseline: false,
+    positive,
+    text: `${positive ? "+" : "-"}${mag}%`,
+  };
 }
 
 function formatUpdatedAgo(iso: string): string {
@@ -686,27 +709,25 @@ export default function FireSpreadDashboard() {
                 )}
 
                 {mapMode === "audit" && selectedAudit && (() => {
-                  const isBaseline = Math.abs(selectedAudit.consensus_skill_vs_static) < 0.005;
-                  const pct = Math.round(selectedAudit.consensus_skill_vs_static * 100);
-                  const positive = !isBaseline && pct > 0;
+                  const badge = formatSkillDelta(selectedAudit.consensus_skill_vs_static);
                   return (
                     <span
                       className={`rounded-full px-2.5 py-1 text-xs font-semibold tabular-nums ${
-                        isBaseline
+                        badge.isBaseline
                           ? "bg-zinc-800/90 text-zinc-300"
-                          : positive
+                          : badge.positive
                           ? "bg-emerald-500/15 text-emerald-300"
                           : "bg-amber-500/15 text-amber-300"
                       }`}
                       title={
-                        isBaseline
+                        badge.isBaseline
                           ? "Consensus is anchored to the 4-bin climatology baseline while no miner clears the +1% pooled gate"
                           : undefined
                       }
                     >
-                      {isBaseline
+                      {badge.isBaseline
                         ? `Baseline mode (0%) · N=${nonVoidRounds.length} passes`
-                        : `${positive ? `✓ +${pct}%` : `${pct}%`} vs static (N=${nonVoidRounds.length} passes)`}
+                        : `${badge.positive ? `✓ ${badge.text}` : badge.text} vs static (N=${nonVoidRounds.length} passes)`}
                     </span>
                   );
                 })()}
@@ -728,24 +749,29 @@ export default function FireSpreadDashboard() {
                     >
                       Consensus
                     </button>
-                    {selectedLive.miner_forecasts.map((mf) => (
-                      <button
-                        key={mf.uid}
-                        type="button"
-                        onClick={() => setSelectedMinerUid(mf.uid)}
-                        className={`rounded-full px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
-                          selectedMinerUid === mf.uid
-                            ? mf.weight === 0
-                              ? "bg-red-500 text-zinc-950 font-semibold"
-                              : "bg-sky-400 text-zinc-950 font-semibold"
-                            : mf.weight === 0
-                            ? "bg-red-950/45 text-red-300 hover:bg-red-950/75"
-                            : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-white"
-                        }`}
-                      >
-                        {shortModelChipName(mf.miner_name, mf.weight)}
-                      </button>
-                    ))}
+                    {selectedLive.miner_forecasts.map((mf) => {
+                      const isLazy = mf.miner_name.toLowerCase().includes("lazy");
+                      return (
+                        <button
+                          key={mf.uid}
+                          type="button"
+                          onClick={() => setSelectedMinerUid(mf.uid)}
+                          className={`rounded-full px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                            selectedMinerUid === mf.uid
+                              ? isLazy
+                                ? "bg-red-500 text-zinc-950 font-semibold"
+                                : "bg-sky-400 text-zinc-950 font-semibold"
+                              : isLazy
+                              ? "bg-red-950/45 text-red-300 hover:bg-red-950/75"
+                              : mf.weight === 0
+                              ? "bg-zinc-900/80 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                              : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-white"
+                          }`}
+                        >
+                          {shortModelChipName(mf.miner_name, mf.weight)}
+                        </button>
+                      );
+                    })}
                   </div>
                   <p className="mt-2 text-xs leading-relaxed text-zinc-400">
                     {modelPlainCaption(selectedMinerUid, selectedLive)}
@@ -910,20 +936,19 @@ export default function FireSpreadDashboard() {
                                 </div>
                               </div>
                               {(() => {
-                                const isBase = Math.abs(vr.consensus_skill_vs_static) < 0.005;
-                                const pct = Math.round(vr.consensus_skill_vs_static * 100);
+                                const badge = formatSkillDelta(vr.consensus_skill_vs_static);
                                 return (
                                   <span
                                     className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
-                                      isBase
+                                      badge.isBaseline
                                         ? "bg-zinc-800/90 text-zinc-300"
-                                        : pct > 0
+                                        : badge.positive
                                         ? "bg-emerald-500/15 text-emerald-300"
                                         : "bg-amber-500/15 text-amber-300"
                                     }`}
-                                    title={isBase ? "Consensus fell back to 4-bin climatology baseline (0% delta)" : undefined}
+                                    title={badge.isBaseline ? "Consensus fell back to 4-bin climatology baseline (0% delta)" : undefined}
                                   >
-                                    {isBase ? "Baseline" : `${pct > 0 ? "+" : ""}${pct}%`}
+                                    {badge.text}
                                   </span>
                                 );
                               })()}
@@ -1249,20 +1274,19 @@ export default function FireSpreadDashboard() {
                             ) : (
                               <>
                                 {(() => {
-                                  const isBase = Math.abs(r.consensus_skill_vs_static) < 0.005;
-                                  const pct = Math.round(r.consensus_skill_vs_static * 100);
+                                  const badge = formatSkillDelta(r.consensus_skill_vs_static);
                                   return (
                                     <span
                                       className={`rounded-full px-2.5 py-0.5 font-mono text-xs font-semibold tabular-nums ${
-                                        isBase
+                                        badge.isBaseline
                                           ? "bg-zinc-800/90 text-zinc-300"
-                                          : pct > 0
+                                          : badge.positive
                                           ? "bg-emerald-500/15 text-emerald-300"
                                           : "bg-amber-500/15 text-amber-300"
                                       }`}
-                                      title={isBase ? "Consensus fell back to 4-bin climatology baseline (0% delta)" : undefined}
+                                      title={badge.isBaseline ? "Consensus fell back to 4-bin climatology baseline (0% delta)" : undefined}
                                     >
-                                      {isBase ? "Baseline" : `${pct > 0 ? "+" : ""}${pct}%`}
+                                      {badge.text}
                                     </span>
                                   );
                                 })()}

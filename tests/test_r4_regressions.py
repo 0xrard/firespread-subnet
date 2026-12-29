@@ -286,3 +286,115 @@ def test_r4_leaderboard_persists_brier_and_tiebreaks_zero_weights(tmp_path):
     idx4 = next(i for i, r in enumerate(lb) if r["uid"] == 4)
     assert idx1 < idx4
 
+
+def test_r4_bootstrap_never_duplicates_live_cluster_t0(tmp_path: Path):
+    """HIST-* bootstrap must NEVER duplicate a (cluster_id, t0) already settled or pending as LIVE-*."""
+    from datetime import datetime, timedelta, timezone
+    from firespread.data.firms import FireCluster, FireDetection, SatellitePass
+    from firespread.validator import FireSpreadValidator, build_default_miners
+    import firespread.validator as val_mod
+
+    state_file = tmp_path / "state.json"
+    val = FireSpreadValidator(miners=build_default_miners(), state_path=state_file)
+    t0 = datetime(2026, 12, 27, 2, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(hours=11)  # 11h actual gap vs 12h LIVE horizon!
+    val.receipt_store.mark_settled(
+        "LIVE-AU-DUP-1-202612270200-H12",
+        [1, 2, 3, 4],
+        {"event_key": "AU-DUP-1|202612270200|H12", "t1_utc": t1.isoformat(), "voided": False},
+    )
+    assert val.receipt_store.has_cluster_t0_round("AU-DUP-1", t0.isoformat())
+
+    dets0 = [FireDetection(satellite="NOAA-20", lat=-25.0 + 0.004 * i, lon=135.0 + 0.004 * i, dt=t0, frp=45.0, confidence="n", daynight="D") for i in range(5)]
+    dets1 = [FireDetection(satellite="NOAA-21", lat=-25.0 + 0.006 * i, lon=135.0 + 0.009 * i, dt=t1, frp=55.0, confidence="n", daynight="N") for i in range(6)]
+    cl = FireCluster(
+        cluster_id="AU-DUP-1", region="Northern Territory", center_lat=-25.0, center_lon=135.0,
+        passes=[SatellitePass(dt=t0, detections=dets0), SatellitePass(dt=t1, detections=dets1)],
+        total_detections=11, max_frp=55.0, spread_km=2.0, latest_dt=t1,
+    )
+    wx_h = {"temp": 34.0, "rh": 22.0, "wspd": 18.0, "wdir": 90.0, "cloud": 5.0, "precip": 0.0}
+    wx_series = {t0 + timedelta(hours=h): wx_h for h in range(-2, 26)}
+
+    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name)
+    val_mod.fetch_firms_detections = lambda *a, **kw: dets0 + dets1
+    val_mod.extract_fire_clusters = lambda *a, **kw: [cl]
+    val_mod.fetch_weather_batch = lambda coords, *a, **kw: {(round(lat, 3), round(lon, 3)): wx_series for lat, lon in coords}
+    val_mod.fetch_elevation_grid = lambda *a, **kw: [[10.0] * 21 for _ in range(21)]
+    val_mod.resolve_location_name = lambda *a, **kw: "Alice Springs, NT"
+    try:
+        out = val.run_live_cycle(max_clusters=1, submit_on_chain=False, allow_historical_bootstrap=True)
+    finally:
+        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name = orig
+
+    assert not any(r["round_id"].startswith("HIST-AU-DUP-1-") for r in out["verified_rounds"])
+
+
+def test_r4_ml_rehydrates_balanced_history_across_restarts_without_hist_flood(tmp_path: Path):
+    """Once live rounds are active (>=4), validator suppresses HIST-* flood while still rehydrating 7d day+night ML history."""
+    from datetime import datetime, timedelta, timezone
+    from firespread.data.firms import FireCluster, FireDetection, SatellitePass
+    from firespread.miners import CalibratedSpatioMLMiner
+    from firespread.validator import FireSpreadValidator, build_default_miners
+    import firespread.validator as val_mod
+
+    state_file = tmp_path / "state.json"
+    val = FireSpreadValidator(miners=build_default_miners(), state_path=state_file)
+    val.miner_round_counts = {1: 6, 2: 6, 3: 6, 4: 6}
+    # Build 6 chronological day+night passes (5 completed transitions, latest pass is live t0)
+    base_dt = datetime(2026, 12, 24, 4, 0, tzinfo=timezone.utc)
+    passes: list[SatellitePass] = []
+    all_dets: list[FireDetection] = []
+    for k in range(6):
+        dt = base_dt + timedelta(hours=11 * k)
+        # Alternate expansion (day) and shrinkage (night) so y_all has both 0 and 1 classes and grids change
+        count = 4 + (4 if k % 2 == 1 else 0)
+        shift = 0.008 * k
+        dets = [
+            FireDetection(
+                satellite="NOAA-20" if k % 2 == 0 else "NOAA-21",
+                lat=-25.0 + 0.005 * i + shift * 0.4,
+                lon=135.0 + 0.005 * i + shift,
+                dt=dt,
+                frp=45.0 + 5.0 * k,
+                confidence="n",
+                daynight="D" if k % 2 == 0 else "N",
+            )
+            for i in range(count)
+        ]
+        passes.append(SatellitePass(dt=dt, detections=dets))
+        all_dets.extend(dets)
+        val.receipt_store.mark_settled(
+            f"HIST-AU-ML-1-{dt.strftime('%Y%m%d%H%M')}",
+            [1, 2, 3, 4],
+            {"t1_utc": (dt + timedelta(hours=11)).isoformat(), "voided": False, "mode": "historical_bootstrap"},
+        )
+    val._sync_state_to_store()
+
+    # Reload into a brand-new validator instance (simulating stateless GitHub Actions cron run)
+    val2 = FireSpreadValidator(miners=build_default_miners(), state_path=state_file)
+    cl = FireCluster(
+        cluster_id="AU-ML-1", region="Northern Territory", center_lat=-25.0, center_lon=135.0,
+        passes=passes, total_detections=len(all_dets), max_frp=80.0, spread_km=4.0, latest_dt=passes[-1].dt,
+    )
+    wx_h = {"temp": 34.0, "rh": 22.0, "wspd": 18.0, "wdir": 90.0, "cloud": 5.0, "precip": 0.0}
+    wx_series = {base_dt + timedelta(hours=h): wx_h for h in range(-2, 90)}
+
+    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name)
+    val_mod.fetch_firms_detections = lambda *a, **kw: all_dets
+    val_mod.extract_fire_clusters = lambda *a, **kw: [cl]
+    val_mod.fetch_weather_batch = lambda coords, *a, **kw: {(round(lat, 3), round(lon, 3)): wx_series for lat, lon in coords}
+    val_mod.fetch_elevation_grid = lambda *a, **kw: [[10.0] * 21 for _ in range(21)]
+    val_mod.resolve_location_name = lambda *a, **kw: "Alice Springs, NT"
+    try:
+        out = val2.run_live_cycle(max_clusters=1, submit_on_chain=False, allow_historical_bootstrap=True)
+    finally:
+        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name = orig
+
+    # Zero HIST-* diagnostic rounds emitted once live verification is established
+    assert not any(r.get("settlement_mode") == "historical_bootstrap" for r in out["verified_rounds"])
+    # EmberML was rehydrated and fitted on >=4 completed zero-lookahead pairs across stateless restart!
+    ml_miner = next(m for m in val2.miners if isinstance(m, CalibratedSpatioMLMiner))
+    assert ml_miner._model is not None
+    assert ml_miner._fitted_rounds >= 4
+
+
