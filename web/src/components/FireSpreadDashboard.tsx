@@ -310,11 +310,22 @@ export default function FireSpreadDashboard() {
 
   if (error) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#090b10] p-6 text-zinc-200">
-        <div className="max-w-md rounded-2xl border border-red-500/30 bg-red-950/20 p-6 text-center">
+      <div className="flex min-h-screen items-center justify-center bg-[#090b10] p-4 text-zinc-200">
+        <div className="w-full max-w-md rounded-2xl border border-red-500/30 bg-red-950/20 p-6 text-center">
           <Flame className="mx-auto mb-3 h-8 w-8 text-red-400" />
-          <h2 className="text-base font-semibold">Unable to load FireSpread data</h2>
-          <p className="mt-2 text-xs text-zinc-400">{error}</p>
+          <h2 className="text-base font-semibold text-white">Unable to load FireSpread data</h2>
+          <p className="mt-2 text-xs leading-relaxed text-zinc-400">{error}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setError(null);
+              fetchLatest(true);
+            }}
+            className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white px-5 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98] sm:w-auto cursor-pointer"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Try again
+          </button>
         </div>
       </div>
     );
@@ -322,10 +333,23 @@ export default function FireSpreadDashboard() {
 
   if (!snapshot) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#090b10] text-zinc-300">
-        <div className="flex items-center gap-3 text-sm">
-          <Flame className="h-5 w-5 animate-pulse text-orange-500" />
-          Loading live Australia wildfire map...
+      <div className="flex min-h-screen flex-col bg-[#090b10] text-zinc-300">
+        <header className="border-b border-white/8 bg-[#090b10]/92 px-3 py-2.5 sm:px-5">
+          <div className="mx-auto flex max-w-[1520px] items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="h-8 w-8 animate-pulse rounded-full bg-zinc-800/80" />
+              <div className="h-4 w-24 animate-pulse rounded bg-zinc-800/80" />
+            </div>
+            <div className="h-9 w-44 animate-pulse rounded-full bg-zinc-900" />
+            <div className="h-9 w-9 animate-pulse rounded-full bg-zinc-900" />
+          </div>
+        </header>
+        <div className="mx-auto grid w-full max-w-[1520px] flex-1 grid-cols-1 gap-3 p-3 sm:p-5 lg:grid-cols-12 lg:gap-5">
+          <div className="flex flex-col gap-3 lg:col-span-8">
+            <div className="h-[clamp(350px,46svh,440px)] w-full animate-pulse rounded-2xl border border-white/10 bg-[#10141d] sm:h-[520px] lg:h-[540px]" />
+            <div className="h-32 w-full animate-pulse rounded-2xl border border-white/10 bg-[#10141d]" />
+          </div>
+          <div className="h-20 w-full animate-pulse rounded-2xl border border-white/10 bg-[#10141d] lg:col-span-4 lg:h-[540px]" />
         </div>
       </div>
     );
@@ -436,7 +460,7 @@ export default function FireSpreadDashboard() {
             <button
               type="button"
               onClick={() => setShow24hWeather((v) => !v)}
-              className="flex w-full items-center justify-between gap-2 rounded-xl bg-zinc-900/90 px-3 py-2 text-left text-xs transition hover:bg-zinc-800 cursor-pointer"
+              className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl bg-zinc-900/90 px-3 py-2.5 text-left text-xs transition hover:bg-zinc-800 active:bg-zinc-800 sm:min-h-0 sm:py-2 cursor-pointer"
             >
               <div className="flex items-center gap-2 text-zinc-200">
                 <CloudRain className="h-4 w-4 shrink-0 text-sky-400" />
@@ -505,7 +529,7 @@ export default function FireSpreadDashboard() {
             )}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98]"
+            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98] sm:min-h-0 sm:w-auto sm:py-2"
           >
             <ExternalLink className="h-3.5 w-3.5" />
             Open in Google Maps
@@ -524,18 +548,24 @@ export default function FireSpreadDashboard() {
             <ShieldCheck className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-base font-bold text-white">Verified by NASA</h3>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-                  selectedAudit.consensus_skill_vs_static >= 0
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-amber-500/15 text-amber-300"
-                }`}
-              >
-                {selectedAudit.consensus_skill_vs_static >= 0 ? "+" : ""}
-                {Math.round(selectedAudit.consensus_skill_vs_static * 100)}% skill
-              </span>
+              {(() => {
+                const badge = formatSkillDelta(selectedAudit.consensus_skill_vs_static);
+                return (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                      badge.isBaseline
+                        ? "bg-zinc-800/90 text-zinc-300"
+                        : badge.positive
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : "bg-amber-500/15 text-amber-300"
+                    }`}
+                  >
+                    {badge.isBaseline ? "Baseline" : `${badge.text} skill`}
+                  </span>
+                );
+              })()}
             </div>
             <p className="text-xs text-zinc-300">
               Checked {selectedAudit.horizon_hours.toFixed(0)}h later against real satellite overpass
@@ -559,7 +589,7 @@ export default function FireSpreadDashboard() {
             href={googleMapsSatelliteUrl(selectedAudit.center_lat, selectedAudit.center_lon)}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98]"
+            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-white px-4 py-2.5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.98] sm:min-h-0 sm:w-auto sm:py-2"
           >
             <ExternalLink className="h-3.5 w-3.5" />
             Open in Google Maps
@@ -572,16 +602,16 @@ export default function FireSpreadDashboard() {
     <div className="flex min-h-screen flex-col bg-[#090b10] text-zinc-100">
       {/* Minimal Single-Row Header */}
       <header className="sticky top-0 z-30 border-b border-white/8 bg-[#090b10]/92 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-[1520px] items-center justify-between gap-1.5 px-2.5 py-2 sm:gap-2 sm:px-5 sm:py-2.5">
+        <div className="mx-auto flex max-w-[1520px] items-center justify-between gap-2 px-3 py-2 sm:px-5 sm:py-2.5">
           {/* Brand */}
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
             <img
               src="/logo.png"
               alt="FireSpread"
               className="h-8 w-8 shrink-0 object-contain sm:h-9 sm:w-9"
             />
             <div className="leading-tight">
-              <h1 className="whitespace-nowrap text-[13px] font-bold tracking-tight text-white sm:text-base lg:text-lg">
+              <h1 className="whitespace-nowrap text-sm font-bold tracking-tight text-white sm:text-base lg:text-lg">
                 FireSpread
               </h1>
               <span className="hidden text-xs text-zinc-400 sm:inline">
@@ -591,25 +621,25 @@ export default function FireSpreadDashboard() {
           </div>
 
           {/* 2 Simple Human Tabs */}
-          <nav className="flex shrink-0 items-center rounded-full border border-white/10 bg-zinc-900/90 p-0.5 text-[11px] sm:text-xs">
+          <nav className="flex shrink-0 items-center rounded-full border border-white/10 bg-zinc-900/90 p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setMainTab("map")}
-              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 cursor-pointer ${
+              className={`flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition active:scale-[0.97] sm:min-h-0 sm:px-3.5 cursor-pointer ${
                 mainTab === "map" ? "bg-white text-zinc-950" : "text-zinc-300 hover:text-white"
               }`}
             >
-              <Compass className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
+              <Compass className="h-3.5 w-3.5 shrink-0" />
               Fire Map
             </button>
             <button
               type="button"
               onClick={() => setMainTab("engine")}
-              className={`flex items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 cursor-pointer ${
+              className={`flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-full px-3 py-1.5 font-medium transition active:scale-[0.97] sm:min-h-0 sm:px-3.5 cursor-pointer ${
                 mainTab === "engine" ? "bg-white text-zinc-950" : "text-zinc-300 hover:text-white"
               }`}
             >
-              <Activity className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
+              <Activity className="h-3.5 w-3.5 shrink-0" />
               AI Network
             </button>
           </nav>
@@ -630,7 +660,7 @@ export default function FireSpreadDashboard() {
               onClick={() => fetchLatest(false)}
               disabled={refreshing}
               title="Refresh latest NASA satellite & weather data"
-              className="rounded-full border border-white/10 bg-zinc-900/80 p-1.5 text-zinc-300 transition hover:border-white/20 hover:text-white disabled:opacity-40 cursor-pointer"
+              className="flex h-9 w-9 items-center justify-center rounded-full border border-white/10 bg-zinc-900/80 text-zinc-300 transition hover:border-white/20 hover:text-white active:scale-[0.95] disabled:opacity-40 sm:h-8 sm:w-8 cursor-pointer"
               aria-label="Refresh"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
@@ -641,10 +671,10 @@ export default function FireSpreadDashboard() {
 
       {/* TAB 1: Citizen-First Clean Fire Map */}
       {mainTab === "map" ? (
-        <main className="mx-auto grid w-full max-w-[1520px] flex-1 grid-cols-1 gap-4 p-3 sm:p-5 lg:grid-cols-12 lg:items-start lg:gap-5">
-          {/* Left 8 cols: Clean Map + Immediately Attached Controls (Fits cleanly above fold on Desktop!) */}
+        <main className="mx-auto grid w-full max-w-[1520px] flex-1 grid-cols-1 gap-3 p-3 sm:gap-4 sm:p-5 lg:grid-cols-12 lg:items-start lg:gap-5">
+          {/* Left 8 cols: Clean Map + Immediately Attached Controls */}
           <section className="flex flex-col gap-2.5 lg:col-span-8 lg:gap-3">
-            <div className="h-[410px] w-full sm:h-[520px] lg:h-[clamp(460px,calc(100vh-235px),620px)]">
+            <div className="h-[clamp(350px,46svh,440px)] w-full sm:h-[520px] lg:h-[clamp(460px,calc(100vh-235px),620px)]">
               <FireMap
                 liveForecasts={snapshot.live_forecasts}
                 verifiedRounds={snapshot.verified_rounds}
@@ -667,14 +697,14 @@ export default function FireSpreadDashboard() {
             <div className="rounded-2xl border border-white/10 bg-[#10141d] p-3.5 lg:px-4 lg:py-3.5">
               {/* Row 1: Next 12h Forecast vs Proof vs NASA */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex rounded-full bg-zinc-900 p-0.5 text-xs">
+                <div className="grid w-full grid-cols-2 rounded-full bg-zinc-900 p-0.5 text-xs sm:inline-flex sm:w-auto">
                   <button
                     type="button"
                     onClick={() => {
                       setMapMode("live");
                       handleCloseSheet();
                     }}
-                    className={`rounded-full px-3.5 py-1.5 font-semibold transition cursor-pointer ${
+                    className={`min-h-[40px] rounded-full px-3.5 py-2 font-semibold transition active:scale-[0.98] sm:min-h-0 sm:py-1.5 cursor-pointer ${
                       mapMode === "live"
                         ? "bg-orange-500 text-zinc-950"
                         : "text-zinc-300 hover:text-white"
@@ -689,7 +719,7 @@ export default function FireSpreadDashboard() {
                       setFocusTrigger((n) => n + 1);
                       handleCloseSheet();
                     }}
-                    className={`rounded-full px-3.5 py-1.5 font-semibold transition cursor-pointer ${
+                    className={`min-h-[40px] rounded-full px-3.5 py-2 font-semibold transition active:scale-[0.98] sm:min-h-0 sm:py-1.5 cursor-pointer ${
                       mapMode === "audit"
                         ? "bg-emerald-500 text-zinc-950"
                         : "text-zinc-300 hover:text-white"
@@ -701,7 +731,7 @@ export default function FireSpreadDashboard() {
 
                 {mapMode === "live" && selectedLive && (
                   <span
-                    className="rounded-full border border-white/10 bg-zinc-900/90 px-2.5 py-1 text-[11px] font-medium text-zinc-300 tabular-nums lg:text-xs"
+                    className="hidden rounded-full border border-white/10 bg-zinc-900/90 px-2.5 py-1 text-[11px] font-medium text-zinc-300 tabular-nums sm:inline-flex lg:text-xs"
                     title="NOAA-20 and NOAA-21 VIIRS polar satellites re-scan Australia roughly every 6–12 hours"
                   >
                     {formatNextPassCountdown(selectedLive.next_pass_eta_utc, selectedLive.t0_utc)}
@@ -733,15 +763,24 @@ export default function FireSpreadDashboard() {
                 })()}
               </div>
 
-              {/* Row 2A (Live Mode): Inline AI Model Switcher right under the map so you watch the contour morph! */}
+              {/* Row 2A (Live Mode): Inline AI Model Switcher — single swipeable rail on mobile, wrap on desktop */}
               {mapMode === "live" && selectedLive && (
                 <div className="mt-3 border-t border-white/8 pt-3">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="mr-1 text-xs font-medium text-zinc-400">AI Model:</span>
+                  <div className="mb-2 flex items-center justify-between gap-2 sm:hidden">
+                    <span className="text-xs font-medium text-zinc-400">AI Model</span>
+                    <span
+                      className="rounded-full border border-white/10 bg-zinc-900/90 px-2.5 py-0.5 text-[11px] font-medium text-zinc-300 tabular-nums"
+                      title="NOAA-20 and NOAA-21 VIIRS polar satellites re-scan Australia roughly every 6–12 hours"
+                    >
+                      {formatNextPassCountdown(selectedLive.next_pass_eta_utc, selectedLive.t0_utc)}
+                    </span>
+                  </div>
+                  <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
+                    <span className="mr-1 hidden text-xs font-medium text-zinc-400 sm:inline">AI Model:</span>
                     <button
                       type="button"
                       onClick={() => setSelectedMinerUid("consensus")}
-                      className={`rounded-full px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                      className={`min-h-[34px] shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition active:scale-[0.97] sm:min-h-0 sm:px-2.5 cursor-pointer ${
                         selectedMinerUid === "consensus"
                           ? "bg-white text-zinc-950"
                           : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-white"
@@ -756,7 +795,7 @@ export default function FireSpreadDashboard() {
                           key={mf.uid}
                           type="button"
                           onClick={() => setSelectedMinerUid(mf.uid)}
-                          className={`rounded-full px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                          className={`min-h-[34px] shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition active:scale-[0.97] sm:min-h-0 sm:px-2.5 cursor-pointer ${
                             selectedMinerUid === mf.uid
                               ? isLazy
                                 ? "bg-red-500 text-zinc-950 font-semibold"
@@ -788,7 +827,7 @@ export default function FireSpreadDashboard() {
                   <p className="mt-0.5 text-xs leading-relaxed text-zinc-400">
                     Slide right to overlay where the fire actually burned {selectedAudit.horizon_hours.toFixed(0)} hours later according to NASA satellites (green).
                   </p>
-                  <div className="mt-2.5 flex items-center gap-3">
+                  <div className="mt-2 flex items-center gap-3">
                     <span className="shrink-0 text-xs font-medium text-orange-300">
                       AI Forecast
                     </span>
@@ -799,7 +838,7 @@ export default function FireSpreadDashboard() {
                       value={auditReveal}
                       onChange={(e) => setAuditReveal(Number(e.target.value))}
                       aria-label="Blend between AI Forecast and Actual NASA Fire"
-                      className="h-1.5 flex-1 cursor-pointer accent-emerald-400"
+                      className="firespread-range flex-1 cursor-pointer"
                     />
                     <span className="shrink-0 text-xs font-medium text-emerald-300 tabular-nums">
                       Actual Fire ({auditReveal}%)
@@ -843,7 +882,7 @@ export default function FireSpreadDashboard() {
               <button
                 type="button"
                 onClick={() => setShowFireList((v) => !v)}
-                className="flex w-full items-center justify-between gap-2 text-left cursor-pointer"
+                className="flex min-h-[44px] w-full items-center justify-between gap-2 text-left transition active:opacity-80 sm:min-h-0 cursor-pointer"
                 aria-expanded={showFireList}
               >
                 <div className="min-w-0">
@@ -892,7 +931,7 @@ export default function FireSpreadDashboard() {
                               key={lf.cluster_id}
                               type="button"
                               onClick={() => handleOpenLiveFire(lf, true)}
-                              className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
+                              className={`flex min-h-[48px] items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition active:bg-white/10 sm:min-h-0 cursor-pointer ${
                                 active ? "bg-white/8" : "hover:bg-white/5"
                               }`}
                             >
@@ -923,7 +962,7 @@ export default function FireSpreadDashboard() {
                               key={vr.round_id}
                               type="button"
                               onClick={() => handleOpenAuditFire(vr, true)}
-                              className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition cursor-pointer ${
+                              className={`flex min-h-[48px] items-center justify-between gap-2 rounded-xl px-2.5 py-2.5 text-left transition active:bg-white/10 sm:min-h-0 cursor-pointer ${
                                 active ? "bg-emerald-500/12" : "hover:bg-white/5"
                               }`}
                             >
@@ -963,55 +1002,62 @@ export default function FireSpreadDashboard() {
 
           {/* Mobile-Only (< 1024px) Google-Maps-Style Slide-Up / Swipe-Down Fire Detail Bottom Sheet */}
           {fireSheetOpen && hasFireDetail && (
-            <div
-              className="fixed inset-x-0 bottom-0 z-40 mx-auto w-full max-w-xl px-2 sm:px-4 lg:hidden"
-              style={{
-                transform: `translateY(${sheetDragY}px)`,
-                transition: sheetDragY === 0 ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
-              }}
-            >
+            <>
               <div
-                ref={sheetScrollRef}
-                onTouchStart={handleSheetTouchStart}
-                onTouchMove={handleSheetTouchMove}
-                onTouchEnd={handleSheetTouchEnd}
-                className="max-h-[72vh] overflow-y-auto overscroll-contain rounded-t-3xl border-x border-t border-white/15 bg-[#121620]/96 px-4 pb-5 pt-2 shadow-[0_-16px_50px_rgba(0,0,0,0.7)] backdrop-blur-xl"
+                onClick={handleCloseSheet}
+                aria-hidden="true"
+                className="fixed inset-0 z-30 bg-black/40 backdrop-blur-[1px] lg:hidden"
+              />
+              <div
+                className="fixed inset-x-0 bottom-0 z-40 mx-auto w-full max-w-xl px-2 sm:px-4 lg:hidden"
+                style={{
+                  transform: `translateY(${sheetDragY}px)`,
+                  transition: sheetDragY === 0 ? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
+                }}
               >
-                {/* Swipe-down Handle Bar (drag down or tap to drop down) */}
                 <div
-                  onClick={handleCloseSheet}
-                  role="button"
-                  tabIndex={0}
-                  aria-label="Slide down to close fire details"
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") handleCloseSheet();
-                  }}
-                  className="flex w-full touch-none cursor-grab items-center justify-center py-2.5 active:cursor-grabbing"
+                  ref={sheetScrollRef}
+                  onTouchStart={handleSheetTouchStart}
+                  onTouchMove={handleSheetTouchMove}
+                  onTouchEnd={handleSheetTouchEnd}
+                  className="max-h-[75dvh] overflow-y-auto overscroll-contain rounded-t-3xl border-x border-t border-white/15 bg-[#121620]/96 px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-1 shadow-[0_-16px_50px_rgba(0,0,0,0.75)] backdrop-blur-xl"
                 >
-                  <div className="h-1.5 w-12 rounded-full bg-zinc-500/90" />
-                </div>
+                  {/* Swipe-down Handle Bar (drag down or tap to drop down) */}
+                  <div
+                    onClick={handleCloseSheet}
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Slide down to close fire details"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") handleCloseSheet();
+                    }}
+                    className="flex min-h-[36px] w-full touch-none cursor-grab items-center justify-center py-3 active:cursor-grabbing"
+                  >
+                    <div className="h-1.5 w-12 rounded-full bg-zinc-500/90" />
+                  </div>
 
-                {fireDetailContent}
+                  {fireDetailContent}
+                </div>
               </div>
-            </div>
+            </>
           )}
         </main>
       ) : (
         /* TAB 2: Clean, Scannable AI Network Overview (1-col Mobile, 2-col Command Center on Desktop lg:) */
-        <main className="mx-auto flex w-full max-w-[960px] flex-1 flex-col gap-4 p-3 sm:gap-5 sm:p-6 lg:max-w-[1280px]">
+        <main className="mx-auto flex w-full max-w-[960px] flex-1 flex-col gap-3.5 p-3 sm:gap-5 sm:p-6 lg:max-w-[1280px]">
           {/* 1. Unified Compact Network Status Card */}
           <section className="rounded-2xl border border-white/10 bg-[#10141d] p-4 sm:p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                <span className="text-sm font-bold text-white lg:text-base">
-                  Bittensor Subnet · NetUID #{st.netuid ?? 781}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+                <span className="truncate text-[13px] font-bold text-white sm:text-sm lg:text-base">
+                  Bittensor · NetUID #{st.netuid ?? 781}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={() => setShowChainDetails((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-zinc-900 px-3 py-1 text-xs font-medium text-zinc-300 transition hover:border-white/20 hover:text-white cursor-pointer"
+                className="inline-flex min-h-[34px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/10 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-300 transition hover:border-white/20 hover:text-white active:scale-[0.97] sm:min-h-0 sm:px-3 cursor-pointer"
               >
                 {showChainDetails ? "Hide details" : "On-chain details"}
                 {showChainDetails ? (
@@ -1025,19 +1071,19 @@ export default function FireSpreadDashboard() {
             {/* 3 Clean Headline Metrics */}
             <div className="mt-4 grid grid-cols-3 divide-x divide-white/8 border-t border-white/8 pt-3.5 text-center tabular-nums">
               <div className="px-1">
-                <div className="text-lg font-bold text-white sm:text-2xl">
+                <div className="text-xl font-bold text-white sm:text-2xl">
                   {snapshot.miner_leaderboard.length}
                 </div>
                 <div className="mt-0.5 text-xs text-zinc-400">AI Models</div>
               </div>
               <div className="px-1">
-                <div className="text-lg font-bold text-emerald-300 sm:text-2xl">
+                <div className="text-xl font-bold text-emerald-300 sm:text-2xl">
                   {nonVoidRounds.length}
                 </div>
                 <div className="mt-0.5 text-xs text-zinc-400">NASA Checks</div>
               </div>
               <div className="px-1">
-                <div className="text-lg font-bold text-white sm:text-2xl">
+                <div className="text-xl font-bold text-white sm:text-2xl">
                   {st.detections_24h.toLocaleString()}
                 </div>
                 <div className="mt-0.5 text-xs text-zinc-400">Hotspots (24h)</div>
@@ -1082,7 +1128,7 @@ export default function FireSpreadDashboard() {
           </section>
 
           {/* Desktop 2-Column Command Grid (Mobile remains clean 1-col vertical stack) */}
-          <div className="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-12 lg:items-start">
+          <div className="grid grid-cols-1 gap-3.5 sm:gap-5 lg:grid-cols-12 lg:items-start">
             {/* 2. Clean Card-Based AI Model Rankings (Zero Horizontal Scroll!) */}
             <section className="rounded-2xl border border-white/10 bg-[#10141d] p-4 sm:p-5 lg:col-span-5">
               <div className="mb-3 flex items-center justify-between gap-2">
@@ -1111,14 +1157,15 @@ export default function FireSpreadDashboard() {
                   const belowGate = zeroWeight && !hardEliminated && !inProbation;
                   const weightPct = Math.min(100, m.normalized_weight * 100);
                   return (
-                    <div key={m.uid} className="py-3 first:pt-1 last:pb-1">
+                    <div key={m.uid} className="py-3.5 first:pt-1 last:pb-1 sm:py-3">
                       <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
+                          {/* Consistent mobile hierarchy: Row 1 = rank + status pill, Row 2 = bold model name */}
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-200 tabular-nums">
                               #{idx + 1} · UID {m.uid}
                             </span>
-                            <span className="text-xs font-semibold text-white sm:text-sm">
+                            <span className="hidden text-sm font-semibold text-white sm:inline">
                               {m.miner_name}
                             </span>
                             {hardEliminated && (
@@ -1137,7 +1184,10 @@ export default function FireSpreadDashboard() {
                               </span>
                             )}
                           </div>
-                          <p className="mt-1 truncate text-xs text-zinc-400">{m.model_family}</p>
+                          <div className="mt-1.5 truncate text-sm font-semibold text-white sm:hidden">
+                            {m.miner_name}
+                          </div>
+                          <p className="mt-0.5 truncate text-xs text-zinc-400 sm:mt-1">{m.model_family}</p>
                         </div>
 
                         <div className="shrink-0 text-right tabular-nums">
@@ -1168,7 +1218,7 @@ export default function FireSpreadDashboard() {
                       </div>
 
                       {/* Clean Weight Bar + Subtle Brier Footnote */}
-                      <div className="mt-2 flex items-center gap-3">
+                      <div className="mt-2.5 flex items-center gap-3 sm:mt-2">
                         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-zinc-800/90">
                           <div
                             className={`h-full rounded-full transition-all ${
@@ -1237,7 +1287,7 @@ export default function FireSpreadDashboard() {
                       type="button"
                       onClick={handleCycleSort}
                       title="Cycle sort order: Newest, Best accuracy, Lowest accuracy"
-                      className={`shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                      className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-medium transition active:scale-[0.97] sm:min-h-0 cursor-pointer ${
                         checksSort === "newest"
                           ? "border-white/10 bg-zinc-900 text-zinc-200 hover:border-white/20 hover:text-white"
                           : checksSort === "best"
@@ -1253,10 +1303,10 @@ export default function FireSpreadDashboard() {
                     {pageItems.map((r) => (
                         <div
                           key={r.round_id}
-                          className="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1"
+                          className="flex items-center justify-between gap-3 py-3 first:pt-1 last:pb-1 sm:py-2.5"
                         >
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-white sm:text-sm">
+                            <div className="truncate text-[13px] font-medium text-white sm:text-sm">
                               {r.location_name || r.region}
                             </div>
                             <div className="mt-0.5 text-xs text-zinc-400 tabular-nums">
@@ -1268,7 +1318,7 @@ export default function FireSpreadDashboard() {
 
                           <div className="flex shrink-0 items-center gap-2">
                             {r.voided ? (
-                              <span className="rounded-full bg-zinc-800 px-2.5 py-0.5 text-[11px] font-medium text-zinc-300">
+                              <span className="rounded-full bg-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-300 sm:py-0.5">
                                 Voided
                               </span>
                             ) : (
@@ -1296,7 +1346,7 @@ export default function FireSpreadDashboard() {
                                     handleInspectAuditOnMap(r);
                                     window.scrollTo({ top: 0, behavior: "smooth" });
                                   }}
-                                  className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 cursor-pointer"
+                                  className="min-h-[36px] rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 active:scale-[0.96] sm:min-h-0 sm:px-3 sm:py-1 cursor-pointer"
                                 >
                                   Proof
                                 </button>
@@ -1313,7 +1363,7 @@ export default function FireSpreadDashboard() {
                         type="button"
                         disabled={safePage <= 1}
                         onClick={() => setChecksPage((p) => Math.max(1, p - 1))}
-                        className="rounded-full border border-white/10 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
+                        className="min-h-[40px] min-w-[78px] rounded-full border border-white/10 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-0 sm:min-w-0 sm:px-3.5 sm:py-1.5 cursor-pointer"
                       >
                         Prev
                       </button>
@@ -1324,7 +1374,7 @@ export default function FireSpreadDashboard() {
                         type="button"
                         disabled={safePage >= totalPages}
                         onClick={() => setChecksPage((p) => Math.min(totalPages, p + 1))}
-                        className="rounded-full border border-white/10 bg-zinc-900 px-3.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-35 cursor-pointer"
+                        className="min-h-[40px] min-w-[78px] rounded-full border border-white/10 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-200 transition hover:bg-zinc-800 active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-35 sm:min-h-0 sm:min-w-0 sm:px-3.5 sm:py-1.5 cursor-pointer"
                       >
                         Next
                       </button>
@@ -1338,7 +1388,7 @@ export default function FireSpreadDashboard() {
       )}
 
       {/* Minimal Safety Disclaimer & Live Sync Status Footer */}
-      <footer className="mt-auto border-t border-white/6 bg-[#090b10] px-4 py-3 text-center text-xs text-zinc-400">
+      <footer className="mt-auto border-t border-white/6 bg-[#090b10] px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 text-center text-xs text-zinc-400">
         <div className="mx-auto flex max-w-[1440px] flex-col items-center gap-1 lg:flex-row lg:justify-between">
           <div className="flex flex-wrap items-center justify-center gap-x-2 text-zinc-300 tabular-nums">
             <span className="inline-flex items-center gap-1.5">

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ExternalLink, Info, X } from "lucide-react";
 import maplibregl from "maplibre-gl";
 import { buildSmoothContourGeoJSON } from "@/lib/contours";
 import type { LiveForecast, VerifiedRound } from "@/lib/types";
@@ -386,13 +387,16 @@ export default function FireMap({
 
     map.on("load", () => {
       styleReadyRef.current = true;
+      const isMobile = typeof window !== "undefined" && window.innerWidth < 640;
       map.fitBounds(
         [
           [112.0, -44.2],
           [154.8, -10.2],
         ],
         {
-          padding: { top: 56, bottom: 52, left: 16, right: 44 },
+          padding: isMobile
+            ? { top: 52, bottom: 52, left: 10, right: 10 }
+            : { top: 56, bottom: 52, left: 16, right: 44 },
           pitch: 0,
           bearing: 0,
           duration: 0,
@@ -898,7 +902,10 @@ export default function FireMap({
         [154.8, -10.2],
       ],
       {
-        padding: { top: 56, bottom: 52, left: 16, right: 44 },
+        padding:
+          typeof window !== "undefined" && window.innerWidth < 640
+            ? { top: 52, bottom: 52, left: 10, right: 10 }
+            : { top: 56, bottom: 52, left: 16, right: 44 },
         pitch: 0,
         bearing: 0,
         duration: 900,
@@ -958,13 +965,13 @@ export default function FireMap({
     <div className="relative h-full w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0b0e14]">
       <div ref={containerRef} className="h-full w-full" />
 
-      {/* Minimal Top Overlay Bar */}
-      <div className="pointer-events-none absolute left-2.5 right-2.5 top-2.5 flex items-start justify-between gap-1.5 sm:left-3 sm:right-3 sm:top-3 sm:gap-2">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1 sm:gap-1.5">
+      {/* Minimal Top Overlay Bar — aligned to card inner grid (left-3.5 / 14px) */}
+      <div className="pointer-events-none absolute left-3.5 right-3.5 top-3 flex items-start justify-between gap-1.5 sm:gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={handleResetOverview}
-            className={`whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition sm:px-3 sm:py-1.5 sm:text-xs cursor-pointer ${
+            className={`min-h-[34px] whitespace-nowrap rounded-full border px-2.5 py-1.5 text-[11px] font-medium backdrop-blur-md transition active:scale-[0.97] sm:min-h-0 sm:px-3 sm:py-1.5 sm:text-xs cursor-pointer ${
               viewMode === "australia"
                 ? "border-white bg-white text-zinc-950"
                 : "border-white/15 bg-zinc-950/80 text-zinc-100 hover:bg-zinc-900"
@@ -976,7 +983,7 @@ export default function FireMap({
             <button
               type="button"
               onClick={handleContextZoom}
-              className={`whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-md transition sm:px-3 sm:py-1.5 sm:text-xs cursor-pointer ${
+              className={`min-h-[34px] whitespace-nowrap rounded-full border px-2.5 py-1.5 text-[11px] font-medium backdrop-blur-md transition active:scale-[0.97] sm:min-h-0 sm:px-3 sm:py-1.5 sm:text-xs cursor-pointer ${
                 viewMode === "region"
                   ? "border-orange-400/70 bg-orange-500/20 text-orange-200 hover:bg-orange-500/30"
                   : viewMode === "australia"
@@ -994,7 +1001,7 @@ export default function FireMap({
           <button
             type="button"
             onClick={() => onToggleVisualStyle("smooth")}
-            className={`whitespace-nowrap rounded-full px-2 py-1 font-medium transition sm:px-2.5 cursor-pointer ${
+            className={`min-h-[30px] whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition active:scale-[0.97] sm:min-h-0 cursor-pointer ${
               visualStyle === "smooth" ? "bg-white text-zinc-950" : "text-zinc-300 hover:text-white"
             }`}
           >
@@ -1003,7 +1010,7 @@ export default function FireMap({
           <button
             type="button"
             onClick={() => onToggleVisualStyle("grid")}
-            className={`whitespace-nowrap rounded-full px-2 py-1 font-medium transition sm:px-2.5 cursor-pointer ${
+            className={`min-h-[30px] whitespace-nowrap rounded-full px-2.5 py-1 font-medium transition active:scale-[0.97] sm:min-h-0 cursor-pointer ${
               visualStyle === "grid" ? "bg-white text-zinc-950" : "text-zinc-300 hover:text-white"
             }`}
           >
@@ -1012,34 +1019,34 @@ export default function FireMap({
         </div>
       </div>
 
-      {/* Bottom Bar: Left Info Button | Centered Legend (or Source Info when toggled) | Right Zoom Controls */}
+      {/* Bottom Bar: Left Info Button (aligned to x=27 grid) | Centered Legend (or Source Info) | Right Zoom Controls */}
       {!inspectedCell && (
-        <div className="pointer-events-none absolute bottom-3 left-3 right-12 z-10 flex items-center gap-2">
+        <div className="pointer-events-none absolute bottom-3 left-3.5 right-14 z-10 flex items-center gap-2">
           {/* Custom Info / Source Toggle Button */}
           <button
             type="button"
             onClick={() => setShowAttribution((v) => !v)}
             aria-label={showAttribution ? "Hide map sources" : "Show map sources"}
             title={showAttribution ? "Back to legend" : "Map & data sources"}
-            className={`pointer-events-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-serif font-bold backdrop-blur-md transition cursor-pointer ${
+            className={`pointer-events-auto flex h-8 w-8 shrink-0 items-center justify-center rounded-full border backdrop-blur-md transition active:scale-[0.95] sm:h-7 sm:w-7 cursor-pointer ${
               showAttribution
                 ? "border-white/70 bg-white text-zinc-950"
                 : "border-white/20 bg-zinc-950/85 text-zinc-200 hover:border-white/40 hover:text-white"
             }`}
           >
-            i
+            <Info className="h-3.5 w-3.5" />
           </button>
 
           {/* Centered Legend OR Data Source Attribution (never overlaps!) */}
           <div className="flex min-w-0 flex-1 justify-center">
             {showAttribution ? (
-              <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-zinc-950/90 px-3 py-1 text-[11px] text-zinc-200 shadow-lg backdrop-blur-md">
+              <div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-full border border-white/15 bg-zinc-950/90 px-3 py-1.5 text-[11px] text-zinc-200 shadow-lg backdrop-blur-md">
                 <span className="truncate">
                   Satellite © Esri · Fire © NASA FIRMS · Weather © Open-Meteo
                 </span>
               </div>
             ) : (
-              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 rounded-full border border-white/15 bg-zinc-950/85 px-2.5 py-1 text-[11px] text-zinc-200 shadow-lg backdrop-blur-md sm:gap-x-3 sm:px-3.5 sm:py-1.5">
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-2.5 gap-y-0.5 rounded-full border border-white/15 bg-zinc-950/85 px-3 py-1.5 text-[11px] text-zinc-200 shadow-lg backdrop-blur-md sm:gap-x-3 sm:px-3.5">
                 <span className="flex items-center gap-1 whitespace-nowrap">
                   <span className="h-2 w-2 rounded-full border border-yellow-300 bg-red-500/85 sm:h-2.5 sm:w-2.5" />
                   Burning now
@@ -1066,9 +1073,9 @@ export default function FireMap({
 
       {/* Clean Tap-to-Inspect Card */}
       {inspectedCell && activeItem && (
-        <div className="pointer-events-auto absolute bottom-3 left-3 right-14 z-20 max-w-sm rounded-2xl border border-white/15 bg-zinc-950/95 p-3.5 text-xs shadow-2xl backdrop-blur-xl">
+        <div className="pointer-events-auto absolute bottom-3 left-3.5 right-14 z-20 max-w-sm rounded-2xl border border-white/15 bg-zinc-950/95 p-3.5 text-xs shadow-2xl backdrop-blur-xl">
           <div className="flex items-start justify-between gap-2">
-            <div>
+            <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
                 {inspectedCell.burningNow ? (
                   <span className="rounded-full bg-red-500/20 px-2 py-0.5 text-[11px] font-semibold text-red-300">
@@ -1085,20 +1092,20 @@ export default function FireMap({
                   </span>
                 )}
               </div>
-              <div className="mt-1 font-semibold text-white">
+              <div className="mt-1 truncate font-semibold text-white">
                 {activeItem.location_name || activeItem.region}
               </div>
             </div>
             <button
               type="button"
               onClick={() => setInspectedCell(null)}
-              className="rounded-full px-1.5 py-0.5 text-zinc-400 hover:bg-white/10 hover:text-white cursor-pointer"
-              aria-label="Close"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-zinc-400 transition hover:bg-white/10 hover:text-white active:scale-[0.95] cursor-pointer"
+              aria-label="Close cell details"
             >
-              ✕
+              <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2">
+          <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
             <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
               {inspectedCell.lat.toFixed(4)}, {inspectedCell.lon.toFixed(4)}
             </span>
@@ -1106,9 +1113,10 @@ export default function FireMap({
               href={googleMapsSatelliteUrl(inspectedCell.lat, inspectedCell.lon)}
               target="_blank"
               rel="noopener noreferrer"
-              className="rounded-full bg-white/10 px-3 py-1 text-[11px] font-medium text-white transition hover:bg-white/20"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-white/10 px-3 py-1 text-[11px] font-medium text-white transition hover:bg-white/20 active:scale-[0.97]"
             >
-              Google Maps ↗
+              Google Maps
+              <ExternalLink className="h-3 w-3" />
             </a>
           </div>
         </div>
