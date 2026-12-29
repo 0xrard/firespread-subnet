@@ -656,6 +656,128 @@ def test_batch2_emberml_and_rothermel_respond_to_diurnal_decay_vpd_and_fuel():
         assert p_bar[10, 13] < p_day[10, 13] * 0.65, f"{miner.miner_name} must damp urban/bare firebreak cell"
 
 
+def test_ops_supabase_readback_verification_and_failure_detection(monkeypatch):
+    """Post-sync read-back must verify UTC timestamp equality (+00:00 vs Z) and row counts,
+    and fail closed on stale timestamps, missing live rows, or HTTP errors."""
+    import httpx
+    from firespread.storage import FireSpreadStorage
+
+    payload = {
+        "generated_at_utc": "2026-12-29T05:30:00Z",
+        "live_forecasts": [{"cluster_id": "AU-1"}, {"cluster_id": "AU-2"}],
+        "miner_leaderboard": [{"uid": 1}, {"uid": 2}, {"uid": 3}, {"uid": 4}],
+    }
+    monkeypatch.delenv("SUPABASE_ANON_KEY", raising=False)
+    monkeypatch.delenv("NEXT_PUBLIC_SUPABASE_ANON_KEY", raising=False)
+
+    def _mock_client(routes):
+        class _Resp:
+            def __init__(self, code: int, body):
+                self.status_code = code
+                self.is_success = 200 <= code < 300
+                self._body = body
+                self.text = json.dumps(body)
+
+            def json(self):
+                return self._body
+
+        class _Client:
+            def __init__(self, *a, **kw):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def get(self, url, params=None):
+                for key, val in routes.items():
+                    if url.endswith(key):
+                        return _Resp(*val)
+                return _Resp(404, [])
+
+        return _Client
+
+    st = FireSpreadStorage(supabase_url="https://example.supabase.co", supabase_key="sb_secret_test")
+
+    # 1. Exact match (+00:00 vs Z) + matching row counts -> verified=True
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        _mock_client(
+            {
+                "/subnet_status": (200, [{"updated_at": "2026-12-29T05:30:00+00:00"}]),
+                "/live_forecasts": (200, [{"cluster_id": "AU-1"}, {"cluster_id": "AU-2"}]),
+                "/miner_leaderboard": (200, [{"uid": 1}, {"uid": 2}, {"uid": 3}, {"uid": 4}]),
+            }
+        ),
+    )
+    ok = st.verify_supabase_sync(payload, read_key="sb_publishable_anon")
+    assert ok["verified"] is True
+    assert ok["auth_mode"] == "public_anon"
+    assert ok["timestamp_match"] is True
+    assert ok["live_forecasts_rows"] == 2
+
+    # 2. Stale updated_at or row mismatch -> verified=False with explicit errors
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        _mock_client(
+            {
+                "/subnet_status": (200, [{"updated_at": "2026-12-28T00:00:00+00:00"}]),
+                "/live_forecasts": (200, [{"cluster_id": "AU-1"}]),
+                "/miner_leaderboard": (500, {"message": "db error"}),
+            }
+        ),
+    )
+    bad = st.verify_supabase_sync(payload)
+    assert bad["verified"] is False
+    assert bad["auth_mode"] == "service_key"
+    assert bad["timestamp_match"] is False
+    assert len(bad["errors"]) == 3
 
 
+def test_ops_github_step_summary_and_workflow_require_supabase(tmp_path, monkeypatch):
+    """GITHUB_STEP_SUMMARY emits a public sync audit table, and workflow enforces --require-supabase
+    with realistic off-peak 2-hourly cadence instead of dropped */30."""
+    import importlib.util
 
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("run_live_cycle_mod", root / "scripts" / "run_live_cycle.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    summary_file = tmp_path / "step_summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_file))
+    payload = {
+        "generated_at_utc": "2026-12-29T05:30:00Z",
+        "subnet_status": {
+            "detections_24h": 420,
+            "total_detections_7d": 3200,
+            "active_clusters_count": 12,
+            "verified_rounds_count": 18,
+            "voided_cloud_rounds": 1,
+        },
+        "live_forecasts": [{"cluster_id": "AU-1"}],
+    }
+    supa_res = {"synced": True, "tables": {"subnet_status": 200, "live_forecasts": 201}}
+    verify_res = {
+        "verified": True,
+        "auth_mode": "service_key",
+        "status_updated_at": "2026-12-29T05:30:00+00:00",
+        "live_forecasts_rows": 1,
+        "expected_live_forecasts": 1,
+        "errors": [],
+    }
+    mod._write_github_step_summary(payload, supa_res, verify_res)
+    text = summary_file.read_text(encoding="utf-8")
+    assert "FireSpread Live Sync Audit" in text
+    assert "verified=True" in text
+    assert "2026-12-29T05:30:00Z" in text
+
+    wf_text = (root / ".github" / "workflows" / "sync-live-fires.yml").read_text(encoding="utf-8")
+    assert "*/30" not in wf_text
+    assert "--require-supabase" in wf_text
+    assert "exit 1" in wf_text

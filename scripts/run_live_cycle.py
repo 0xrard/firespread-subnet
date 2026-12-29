@@ -69,6 +69,11 @@ def main() -> None:
         action="store_true",
         help="Permit localhost/private miner URLs (local development/testing only; default False)",
     )
+    parser.add_argument(
+        "--require-supabase",
+        action="store_true",
+        help="Fail with non-zero exit code unless Supabase upsert AND post-sync read-back verification succeed (CI mode)",
+    )
     args = parser.parse_args()
 
     deploy_file = ROOT / "testnet_deployment.json"
@@ -143,8 +148,12 @@ def main() -> None:
     )
     written = storage.write_snapshot(payload)
     supa_res = storage.sync_supabase(payload)
+    verify_res: dict[str, object] | None = None
+    if supa_res.get("synced"):
+        verify_res = storage.verify_supabase_sync(payload)
 
     print("\n=== FIRESPREAD LIVE CYCLE SUMMARY ===")
+    print(f"  Generated UTC:          {payload.get('generated_at_utc')}")
     print(f"  Testnet NetUID:         {st['netuid']} (block {st['current_block']})")
     print(f"  Australia 7d VIIRS:     {st['total_detections_7d']:,} detections ({st['detections_24h']:,} in last 24h)")
     print(f"  Spreading Clusters:     {st['active_clusters_count']}")
@@ -158,6 +167,64 @@ def main() -> None:
         )
     print(f"\n  Snapshots written: {written}")
     print(f"  Supabase sync:     {supa_res}")
+    if verify_res is not None:
+        print(f"  Supabase verify:   {verify_res}")
+
+    _write_github_step_summary(payload, supa_res, verify_res)
+
+    if args.require_supabase:
+        if not supa_res.get("synced"):
+            print(f"ERROR: --require-supabase failed during upsert: {supa_res}", file=sys.stderr)
+            sys.exit(1)
+        if not (verify_res and verify_res.get("verified")):
+            print(f"ERROR: --require-supabase failed post-sync read-back verification: {verify_res}", file=sys.stderr)
+            sys.exit(1)
+
+
+def _write_github_step_summary(
+    payload: dict[str, object],
+    supa_res: dict[str, object],
+    verify_res: dict[str, object] | None,
+) -> None:
+    """Append a public verifiable sync audit summary to $GITHUB_STEP_SUMMARY when running in GitHub Actions."""
+    summary_path = os.getenv("GITHUB_STEP_SUMMARY", "").strip()
+    if not summary_path:
+        return
+    st = payload.get("subnet_status", {})
+    if not isinstance(st, dict):
+        st = {}
+    tables = supa_res.get("tables", {}) if isinstance(supa_res, dict) else {}
+    table_str = ", ".join(f"`{k}={v}`" for k, v in tables.items()) if isinstance(tables, dict) and tables else "none"
+    v_ok = bool(verify_res and verify_res.get("verified"))
+    v_mode = verify_res.get("auth_mode", "n/a") if isinstance(verify_res, dict) else "skipped"
+    v_ts = verify_res.get("status_updated_at", "n/a") if isinstance(verify_res, dict) else "n/a"
+    v_live = (
+        f"{verify_res.get('live_forecasts_rows')}/{verify_res.get('expected_live_forecasts')}"
+        if isinstance(verify_res, dict)
+        else "n/a"
+    )
+    v_err = "; ".join(verify_res.get("errors", [])) if isinstance(verify_res, dict) else ""
+
+    lines = [
+        "### FireSpread Live Sync Audit",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Generated UTC | `{payload.get('generated_at_utc')}` |",
+        f"| NASA Detections (24h / 7d) | `{st.get('detections_24h', 0):,}` / `{st.get('total_detections_7d', 0):,}` |",
+        f"| Active Clusters / Live Forecasts | `{st.get('active_clusters_count', 0)}` / `{len(payload.get('live_forecasts', []) or [])}` |",
+        f"| Verified Rounds (Voided Cloud) | `{st.get('verified_rounds_count', 0)}` (`{st.get('voided_cloud_rounds', 0)}`) |",
+        f"| Supabase Upsert | `synced={supa_res.get('synced')}` ({table_str}) |",
+        f"| Post-Sync Read-Back | `verified={v_ok}` (`auth={v_mode}`, `updated_at={v_ts}`, `live_rows={v_live}`) |",
+    ]
+    if v_err:
+        lines.append(f"| Read-Back Errors | `{v_err}` |")
+    lines.append("")
+    try:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    except OSError:
+        pass
 
 
 if __name__ == "__main__":

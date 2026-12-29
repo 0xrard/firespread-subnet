@@ -2,8 +2,9 @@ name: Sync Live NASA Fires to Supabase
 
 on:
   schedule:
-    # Run every 30 minutes 24/7 to ingest fresh NASA FIRMS VIIRS passes & update Supabase
-    - cron: "*/30 * * * *"
+    # Best-effort ~2-hourly off-peak schedule (minute :17 avoids :00/:30 queue congestion;
+    # GitHub Actions may delay/drop scheduled runs under load, matching 3-6h polar satellite passes)
+    - cron: "17 */2 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -41,12 +42,14 @@ jobs:
             firespread-state-v2-
             firespread-cache-v1-
 
-      - name: Run live Australia NASA FIRMS cycle & sync to Supabase
+      - name: Run live Australia NASA FIRMS cycle & verify Supabase sync
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://vyotiumoqvkmvungtxci.supabase.co' }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+          SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY || '' }}
         run: |
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
-            echo "::warning::SUPABASE_SERVICE_KEY secret is not configured in GitHub Repo Settings -> Secrets and variables -> Actions. Running cycle without Supabase upsert."
+            echo "::error::SUPABASE_SERVICE_KEY secret is not configured in GitHub Repo Settings -> Secrets and variables -> Actions. Failing fast to prevent false-green sync."
+            exit 1
           fi
-          python scripts/run_live_cycle.py --discover-axons --state-file data/validator_state.json
+          python scripts/run_live_cycle.py --discover-axons --require-supabase --state-file data/validator_state.json

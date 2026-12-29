@@ -94,7 +94,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 
-# Run full test suite (53/53: scoring, two-way sr25519 HTTP protocol, Round 1–4 security & Batch 1–2 pipeline/model regressions)
+# Run full test suite (55/55: scoring, two-way sr25519 HTTP protocol, Round 1–4 security, Batch 1–2 & live-ops regressions)
 NO_PROXY=127.0.0.1,localhost pytest -v
 
 # Run reproducible offline walk-forward benchmark on committed 2026-12-25T18:43:18Z real NASA VIIRS passes

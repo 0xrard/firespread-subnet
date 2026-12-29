@@ -58,125 +58,253 @@ class FireSpreadStorage:
         status: dict[str, Any] = {"synced": True, "tables": {}}
         all_ok = True
 
-        with httpx.Client(timeout=15.0, headers=headers) as client:
-            # 1. Subnet status snapshot
-            meta = payload.get("subnet_status", {})
-            r1 = client.post(
-                f"{self.supabase_url}/rest/v1/subnet_status",
-                json=[
-                    {
-                        "id": 1,
-                        "network": meta.get("network", "test"),
-                        "netuid": meta.get("netuid"),
-                        "current_block": meta.get("current_block"),
-                        "last_weights_tx": meta.get("last_weights_tx"),
-                        "total_detections_7d": meta.get("total_detections_7d", 0),
-                        "detections_24h": meta.get("detections_24h", 0),
-                        "active_clusters_count": meta.get("active_clusters_count", 0),
-                        "verified_rounds_count": meta.get("verified_rounds_count", 0),
-                        "updated_at": payload.get("generated_at_utc"),
-                    }
-                ],
-            )
-            all_ok = all_ok and r1.is_success
-            status["tables"]["subnet_status"] = r1.status_code if r1.is_success else f"{r1.status_code}: {r1.text[:160]}"
-
-            # 2. Miner leaderboard
-            miners = payload.get("miner_leaderboard", [])
-            if miners:
-                r2 = client.post(
-                    f"{self.supabase_url}/rest/v1/miner_leaderboard",
+        try:
+            with httpx.Client(timeout=15.0, headers=headers) as client:
+                # 1. Subnet status snapshot
+                meta = payload.get("subnet_status", {})
+                r1 = client.post(
+                    f"{self.supabase_url}/rest/v1/subnet_status",
                     json=[
                         {
-                            "uid": m["uid"],
-                            "hotkey": m["hotkey"],
-                            "miner_name": m["miner_name"],
-                            "model_family": m["model_family"],
-                            "avg_brier": m["avg_brier"],
-                            "avg_skill_vs_static": m["avg_skill_vs_static"],
-                            "ema_score": m["ema_score"],
-                            "normalized_weight": m["normalized_weight"],
-                            "rounds_scored": m["rounds_scored"],
+                            "id": 1,
+                            "network": meta.get("network", "test"),
+                            "netuid": meta.get("netuid"),
+                            "current_block": meta.get("current_block"),
+                            "last_weights_tx": meta.get("last_weights_tx"),
+                            "total_detections_7d": meta.get("total_detections_7d", 0),
+                            "detections_24h": meta.get("detections_24h", 0),
+                            "active_clusters_count": meta.get("active_clusters_count", 0),
+                            "verified_rounds_count": meta.get("verified_rounds_count", 0),
                             "updated_at": payload.get("generated_at_utc"),
                         }
-                        for m in miners
                     ],
                 )
-                all_ok = all_ok and r2.is_success
-                status["tables"]["miner_leaderboard"] = r2.status_code if r2.is_success else f"{r2.status_code}: {r2.text[:160]}"
+                all_ok = all_ok and r1.is_success
+                status["tables"]["subnet_status"] = r1.status_code if r1.is_success else f"{r1.status_code}: {r1.text[:160]}"
 
-            # 3. Live forecasts (upsert active clusters, then safely prune extinguished clusters)
-            live_rows = payload.get("live_forecasts", [])
-            if live_rows:
-                r3 = client.post(
-                    f"{self.supabase_url}/rest/v1/live_forecasts",
-                    json=[
-                        {
-                            "cluster_id": lf["cluster_id"],
-                            "region": lf["region"],
-                            "center_lat": lf["center_lat"],
-                            "center_lon": lf["center_lon"],
-                            "t0_utc": lf["t0_utc"],
-                            "horizon_hours": lf["horizon_hours"],
-                            "active_pixel_count": lf["active_pixel_count"],
-                            "max_frp": lf["max_frp"],
-                            "risk_level": lf["risk_level"],
-                            "advisory_text": lf["advisory_text"],
-                            "payload": lf,
-                            "updated_at": payload.get("generated_at_utc"),
-                        }
-                        for lf in live_rows
-                    ],
-                )
-                all_ok = all_ok and r3.is_success
-                status["tables"]["live_forecasts"] = r3.status_code if r3.is_success else f"{r3.status_code}: {r3.text[:160]}"
-                if r3.is_success:
-                    safe_ids = [
-                        str(lf["cluster_id"])
-                        for lf in live_rows
-                        if _SAFE_CLUSTER_ID_RE.match(str(lf.get("cluster_id", "")))
-                    ]
-                    if safe_ids and len(safe_ids) == len(live_rows):
-                        active_ids = ",".join(f'"{cid}"' for cid in safe_ids)
-                        r_del = client.delete(
-                            f"{self.supabase_url}/rest/v1/live_forecasts",
-                            params={"cluster_id": f"not.in.({active_ids})"},
-                        )
-                        all_ok = all_ok and r_del.is_success
-                        status["tables"]["live_forecasts_prune"] = r_del.status_code if r_del.is_success else f"{r_del.status_code}: {r_del.text[:160]}"
-                    else:
-                        all_ok = False
-                        status["tables"]["live_forecasts_prune"] = "skipped_unsafe_cluster_id"
+                # 2. Miner leaderboard
+                miners = payload.get("miner_leaderboard", [])
+                if miners:
+                    r2 = client.post(
+                        f"{self.supabase_url}/rest/v1/miner_leaderboard",
+                        json=[
+                            {
+                                "uid": m["uid"],
+                                "hotkey": m["hotkey"],
+                                "miner_name": m["miner_name"],
+                                "model_family": m["model_family"],
+                                "avg_brier": m["avg_brier"],
+                                "avg_skill_vs_static": m["avg_skill_vs_static"],
+                                "ema_score": m["ema_score"],
+                                "normalized_weight": m["normalized_weight"],
+                                "rounds_scored": m["rounds_scored"],
+                                "updated_at": payload.get("generated_at_utc"),
+                            }
+                            for m in miners
+                        ],
+                    )
+                    all_ok = all_ok and r2.is_success
+                    status["tables"]["miner_leaderboard"] = r2.status_code if r2.is_success else f"{r2.status_code}: {r2.text[:160]}"
 
-            # 4. Verified satellite rounds
-            settled = payload.get("verified_rounds", [])
-            if settled:
-                r4 = client.post(
-                    f"{self.supabase_url}/rest/v1/verified_rounds",
-                    json=[
-                        {
-                            "round_id": sr["round_id"],
-                            "cluster_id": sr["cluster_id"],
-                            "region": sr["region"],
-                            "center_lat": sr["center_lat"],
-                            "center_lon": sr["center_lon"],
-                            "t0_utc": sr["t0_utc"],
-                            "t1_utc": sr["t1_utc"],
-                            "horizon_hours": sr["horizon_hours"],
-                            "voided": sr["voided"],
-                            "cloud_cover_pct": sr["cloud_cover_pct"],
-                            "consensus_brier": sr["consensus_brier"],
-                            "static_baseline_brier": sr["static_baseline_brier"],
-                            "consensus_skill_vs_static": sr["consensus_skill_vs_static"],
-                            "commit_block": sr.get("commit_block"),
-                            "settle_block": sr.get("settle_block"),
-                            "payload": sr,
-                        }
-                        for sr in settled
-                    ],
-                )
-                all_ok = all_ok and r4.is_success
-                status["tables"]["verified_rounds"] = r4.status_code if r4.is_success else f"{r4.status_code}: {r4.text[:160]}"
+                # 3. Live forecasts (upsert active clusters, then safely prune extinguished clusters)
+                live_rows = payload.get("live_forecasts", [])
+                if live_rows:
+                    r3 = client.post(
+                        f"{self.supabase_url}/rest/v1/live_forecasts",
+                        json=[
+                            {
+                                "cluster_id": lf["cluster_id"],
+                                "region": lf["region"],
+                                "center_lat": lf["center_lat"],
+                                "center_lon": lf["center_lon"],
+                                "t0_utc": lf["t0_utc"],
+                                "horizon_hours": lf["horizon_hours"],
+                                "active_pixel_count": lf["active_pixel_count"],
+                                "max_frp": lf["max_frp"],
+                                "risk_level": lf["risk_level"],
+                                "advisory_text": lf["advisory_text"],
+                                "payload": lf,
+                                "updated_at": payload.get("generated_at_utc"),
+                            }
+                            for lf in live_rows
+                        ],
+                    )
+                    all_ok = all_ok and r3.is_success
+                    status["tables"]["live_forecasts"] = r3.status_code if r3.is_success else f"{r3.status_code}: {r3.text[:160]}"
+                    if r3.is_success:
+                        safe_ids = [
+                            str(lf["cluster_id"])
+                            for lf in live_rows
+                            if _SAFE_CLUSTER_ID_RE.match(str(lf.get("cluster_id", "")))
+                        ]
+                        if safe_ids and len(safe_ids) == len(live_rows):
+                            active_ids = ",".join(f'"{cid}"' for cid in safe_ids)
+                            r_del = client.delete(
+                                f"{self.supabase_url}/rest/v1/live_forecasts",
+                                params={"cluster_id": f"not.in.({active_ids})"},
+                            )
+                            all_ok = all_ok and r_del.is_success
+                            status["tables"]["live_forecasts_prune"] = r_del.status_code if r_del.is_success else f"{r_del.status_code}: {r_del.text[:160]}"
+                        else:
+                            all_ok = False
+                            status["tables"]["live_forecasts_prune"] = "skipped_unsafe_cluster_id"
+
+                # 4. Verified satellite rounds
+                settled = payload.get("verified_rounds", [])
+                if settled:
+                    r4 = client.post(
+                        f"{self.supabase_url}/rest/v1/verified_rounds",
+                        json=[
+                            {
+                                "round_id": sr["round_id"],
+                                "cluster_id": sr["cluster_id"],
+                                "region": sr["region"],
+                                "center_lat": sr["center_lat"],
+                                "center_lon": sr["center_lon"],
+                                "t0_utc": sr["t0_utc"],
+                                "t1_utc": sr["t1_utc"],
+                                "horizon_hours": sr["horizon_hours"],
+                                "voided": sr["voided"],
+                                "cloud_cover_pct": sr["cloud_cover_pct"],
+                                "consensus_brier": sr["consensus_brier"],
+                                "static_baseline_brier": sr["static_baseline_brier"],
+                                "consensus_skill_vs_static": sr["consensus_skill_vs_static"],
+                                "commit_block": sr.get("commit_block"),
+                                "settle_block": sr.get("settle_block"),
+                                "payload": sr,
+                            }
+                            for sr in settled
+                        ],
+                    )
+                    all_ok = all_ok and r4.is_success
+                    status["tables"]["verified_rounds"] = r4.status_code if r4.is_success else f"{r4.status_code}: {r4.text[:160]}"
+        except Exception as exc:
+            status["synced"] = False
+            status["error"] = f"{type(exc).__name__}: {str(exc)[:180]}"
+            return status
 
         status["synced"] = bool(all_ok)
         return status
+
+    @staticmethod
+    def _parse_utc_epoch(ts: str | None) -> float | None:
+        """Parse an ISO-8601 UTC timestamp (handling Z and +00:00) into POSIX seconds."""
+        if not ts:
+            return None
+        from datetime import datetime, timezone
+
+        try:
+            dt = datetime.fromisoformat(str(ts).strip().replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc).timestamp()
+        except ValueError:
+            return None
+
+    def verify_supabase_sync(
+        self,
+        payload: dict[str, Any],
+        read_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Post-sync read-back check proving Supabase actually persisted the latest cycle.
+
+        Uses a public anon key when supplied (`read_key` or `SUPABASE_ANON_KEY` /
+        `NEXT_PUBLIC_SUPABASE_ANON_KEY`) to verify public RLS readability, falling back to
+        `self.supabase_key` when only the service key is configured.
+        """
+        if not self.supabase_url:
+            return {"verified": False, "errors": ["SUPABASE_URL not set"]}
+
+        public_key = (
+            read_key
+            or os.getenv("SUPABASE_ANON_KEY", "")
+            or os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "")
+        ).strip()
+        key = public_key or self.supabase_key
+        auth_mode = "public_anon" if public_key else "service_key"
+        if not key:
+            return {"verified": False, "errors": ["No Supabase read key available"]}
+
+        headers = {"apikey": key}
+        if not key.startswith("sb_secret_") and not key.startswith("sb_publishable_"):
+            headers["Authorization"] = f"Bearer {key}"
+
+        expected_ts = str(payload.get("generated_at_utc") or "")
+        expected_epoch = self._parse_utc_epoch(expected_ts)
+        expected_live = len(payload.get("live_forecasts", []))
+        expected_miners = len(payload.get("miner_leaderboard", []))
+        errors: list[str] = []
+        status_updated_at: str | None = None
+        timestamp_match = False
+        live_rows_count = 0
+        leaderboard_rows_count = 0
+
+        try:
+            with httpx.Client(timeout=15.0, headers=headers) as client:
+                r_st = client.get(
+                    f"{self.supabase_url}/rest/v1/subnet_status",
+                    params={
+                        "id": "eq.1",
+                        "select": "updated_at,active_clusters_count,verified_rounds_count,detections_24h",
+                    },
+                )
+                if not r_st.is_success:
+                    errors.append(f"subnet_status read HTTP {r_st.status_code}")
+                else:
+                    rows = r_st.json()
+                    if not isinstance(rows, list) or not rows:
+                        errors.append("subnet_status row id=1 missing on read-back")
+                    else:
+                        status_updated_at = str(rows[0].get("updated_at") or "")
+                        got_epoch = self._parse_utc_epoch(status_updated_at)
+                        if expected_epoch is not None and got_epoch is not None:
+                            timestamp_match = abs(got_epoch - expected_epoch) <= 2.0
+                        else:
+                            timestamp_match = bool(expected_ts and status_updated_at == expected_ts)
+                        if not timestamp_match:
+                            errors.append(
+                                f"subnet_status.updated_at mismatch (got={status_updated_at!r}, expected={expected_ts!r})"
+                            )
+
+                r_live = client.get(
+                    f"{self.supabase_url}/rest/v1/live_forecasts",
+                    params={"select": "cluster_id"},
+                )
+                if not r_live.is_success:
+                    errors.append(f"live_forecasts read HTTP {r_live.status_code}")
+                else:
+                    lrows = r_live.json()
+                    live_rows_count = len(lrows) if isinstance(lrows, list) else 0
+                    if expected_live > 0 and live_rows_count != expected_live:
+                        errors.append(
+                            f"live_forecasts count mismatch (got={live_rows_count}, expected={expected_live})"
+                        )
+
+                r_lb = client.get(
+                    f"{self.supabase_url}/rest/v1/miner_leaderboard",
+                    params={"select": "uid"},
+                )
+                if not r_lb.is_success:
+                    errors.append(f"miner_leaderboard read HTTP {r_lb.status_code}")
+                else:
+                    lb_rows = r_lb.json()
+                    leaderboard_rows_count = len(lb_rows) if isinstance(lb_rows, list) else 0
+                    if expected_miners > 0 and leaderboard_rows_count < expected_miners:
+                        errors.append(
+                            f"miner_leaderboard count too low (got={leaderboard_rows_count}, expected>={expected_miners})"
+                        )
+        except Exception as exc:
+            errors.append(f"{type(exc).__name__}: {str(exc)[:180]}")
+
+        return {
+            "verified": len(errors) == 0,
+            "auth_mode": auth_mode,
+            "status_updated_at": status_updated_at,
+            "expected_updated_at": expected_ts,
+            "timestamp_match": timestamp_match,
+            "live_forecasts_rows": live_rows_count,
+            "expected_live_forecasts": expected_live,
+            "leaderboard_rows": leaderboard_rows_count,
+            "errors": errors,
+        }
+

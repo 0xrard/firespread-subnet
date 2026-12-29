@@ -1390,13 +1390,21 @@ export default function FireSpreadDashboard() {
       {/* Minimal Safety Disclaimer & Live Sync Status Footer */}
       <footer className="mt-auto border-t border-white/6 bg-[#090b10] px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 text-center text-xs text-zinc-400">
         <div className="mx-auto flex max-w-[1440px] flex-col items-center gap-1 lg:flex-row lg:justify-between">
-          <div className="flex flex-wrap items-center justify-center gap-x-2 text-zinc-300 tabular-nums">
+          <div
+            className="flex flex-wrap items-center justify-center gap-x-2 text-zinc-300 tabular-nums"
+            title={`Data source: ${dataSource === "supabase" ? "Live Supabase REST" : "Bundled fallback snapshot"} · Generated ${snapshot.generated_at_utc}`}
+          >
             <span className="inline-flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              Synced {formatUpdatedAgo(snapshot.generated_at_utc).replace("Updated ", "")}
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  dataSource === "supabase" ? "bg-emerald-400" : "bg-amber-400"
+                }`}
+              />
+              {dataSource === "supabase" ? "Live Supabase" : "Fallback Snapshot"} ·{" "}
+              {formatUpdatedAgo(snapshot.generated_at_utc).replace("Updated ", "")}
             </span>
             <span>·</span>
-            <span>{dataSource === "supabase" ? "Live NASA VIIRS" : "Snapshot"} (~6–12h cycle)</span>
+            <span className="text-zinc-400">NASA VIIRS + MODIS (~3–6h pass cycle)</span>
           </div>
           <p className="text-xs text-zinc-400">
             Experimental AI forecast — not an official emergency alert. Follow local fire authorities.
