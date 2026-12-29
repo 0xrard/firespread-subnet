@@ -398,3 +398,82 @@ def test_r4_ml_rehydrates_balanced_history_across_restarts_without_hist_flood(tm
     assert ml_miner._fitted_rounds >= 4
 
 
+def test_r4_pending_cluster_outside_top_k_gets_weather_and_settles_non_void(tmp_path: Path):
+    """A pending LIVE-* cluster that drops outside top_clusters[:max_clusters] before T1 must still get T1 weather."""
+    from datetime import datetime, timedelta, timezone
+    from firespread.data.firms import FireCluster, FireDetection, SatellitePass
+    from firespread.data.grid import detections_to_grids
+    from firespread.protocol import FireChallenge, WeatherContext, format_utc_z, generate_round_id
+    from firespread.validator import FireSpreadValidator, build_default_miners
+    import firespread.validator as val_mod
+
+    now_dt = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    t0 = now_dt - timedelta(hours=13)
+    t1 = t0 + timedelta(hours=11)
+
+    # Pending cluster AU-PEND-2 is ranked #2 (outside max_clusters=1!)
+    dets_p0 = [FireDetection(satellite="NOAA-20", lat=-28.0 + 0.004 * i, lon=130.0 + 0.004 * i, dt=t0, frp=40.0, confidence="n", daynight="D") for i in range(4)]
+    dets_p1 = [FireDetection(satellite="NOAA-21", lat=-28.0 + 0.006 * i, lon=130.0 + 0.009 * i, dt=t1, frp=60.0, confidence="n", daynight="N") for i in range(6)]
+    cl_pending = FireCluster(
+        cluster_id="AU-PEND-2", region="South Australia", center_lat=-28.0, center_lon=130.0,
+        passes=[SatellitePass(dt=t0, detections=dets_p0), SatellitePass(dt=t1, detections=dets_p1)],
+        total_detections=10, max_frp=60.0, spread_km=2.5, latest_dt=t1,
+    )
+    # Bigger cluster ranked #1 (occupies top_clusters[:1])
+    dets_top = [FireDetection(satellite="NOAA-20", lat=-20.0 + 0.004 * i, lon=120.0 + 0.004 * i, dt=t1, frp=120.0, confidence="n", daynight="D") for i in range(8)]
+    cl_top = FireCluster(
+        cluster_id="AU-TOP-1", region="Western Australia", center_lat=-20.0, center_lon=120.0,
+        passes=[SatellitePass(dt=t1, detections=dets_top)],
+        total_detections=8, max_frp=120.0, spread_km=1.5, latest_dt=t1,
+    )
+
+    state_file = tmp_path / "state.json"
+    miners = build_default_miners()
+    val = FireSpreadValidator(miners=miners, state_path=state_file)
+    g0, frp0 = detections_to_grids(dets_p0, -28.0, 130.0)
+    ch_pend = FireChallenge(
+        round_id=generate_round_id("AU-PEND-2", t0, prefix="LIVE-", horizon_hours=12.0),
+        cluster_id="AU-PEND-2", region="South Australia", center_lat=-28.0, center_lon=130.0,
+        t0_utc=format_utc_z(t0), horizon_hours=12.0, grid_size=21, cell_size_km=1.0,
+        fire_grid_t0=g0, frp_grid_t0=frp0, elevation_grid=[[15.0] * 21 for _ in range(21)],
+        weather=WeatherContext(temp_c=35.0, rh_pct=20.0, wind_speed_kmh=22.0, wind_to_deg=120.0, ux=19.0, uy=-11.0, cloud_cover_pct=5.0),
+        active_pixel_count=4, max_frp=40.0, location_name="Eucla, SA",
+    )
+    val.receipt_store.register_challenge(ch_pend)
+    pre_ts = format_utc_z(t0 + timedelta(minutes=15))
+    for m in miners:
+        fc = m.forecast(ch_pend)
+        fc.source = "local"
+        fc.challenge_hash = ch_pend.compute_challenge_hash()
+        fc.submitted_at_utc = pre_ts
+        fc.received_at_utc = pre_ts
+        ok, reason, _ = val.receipt_store.record_receipt(ch_pend, fc, received_at_utc=t0 + timedelta(minutes=15))
+        assert ok, reason
+
+    wx_h = {"temp": 34.0, "rh": 22.0, "wspd": 18.0, "wdir": 90.0, "cloud": 8.0, "precip": 0.0}
+    wx_series = {t0 + timedelta(hours=h): wx_h for h in range(-2, 28)}
+    requested_coords: list[tuple[float, float]] = []
+
+    def _fake_wx(coords, *a, **kw):
+        requested_coords.extend(coords)
+        return {(round(lat, 3), round(lon, 3)): wx_series for lat, lon in coords}
+
+    orig = (val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name)
+    val_mod.fetch_firms_detections = lambda *a, **kw: dets_p0 + dets_p1 + dets_top
+    val_mod.extract_fire_clusters = lambda *a, **kw: [cl_top, cl_pending]
+    val_mod.fetch_weather_batch = _fake_wx
+    val_mod.fetch_elevation_grid = lambda *a, **kw: [[15.0] * 21 for _ in range(21)]
+    val_mod.resolve_location_name = lambda *a, **kw: "Eucla, SA"
+    try:
+        out = val.run_live_cycle(max_clusters=1, submit_on_chain=False, allow_historical_bootstrap=False)
+    finally:
+        val_mod.fetch_firms_detections, val_mod.extract_fire_clusters, val_mod.fetch_weather_batch, val_mod.fetch_elevation_grid, val_mod.resolve_location_name = orig
+
+    assert any(abs(lat - (-28.0)) < 0.01 and abs(lon - 130.0) < 0.01 for lat, lon in requested_coords)
+    settled = [r for r in out["verified_rounds"] if r["cluster_id"] == "AU-PEND-2"]
+    assert len(settled) == 1
+    assert settled[0]["voided"] is False
+    assert settled[0]["cloud_data_status"] == "observed"
+
+
+

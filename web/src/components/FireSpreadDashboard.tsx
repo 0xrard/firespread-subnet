@@ -1092,8 +1092,8 @@ export default function FireSpreadDashboard() {
                     Ranked automatically by accuracy against real NASA satellite passes
                   </p>
                 </div>
-                <span className="hidden items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 sm:inline-flex lg:hidden xl:inline-flex">
-                  <ShieldCheck className="h-3.5 w-3.5" /> Cheaters auto-zeroed
+                <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 sm:inline-flex lg:hidden xl:inline-flex">
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" /> Cheaters auto-zeroed
                 </span>
               </div>
 

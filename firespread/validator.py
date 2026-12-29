@@ -291,7 +291,11 @@ class FireSpreadValidator:
                 continue
 
             g1, _ = detections_to_grids(t1_pass.detections, ch.center_lat, ch.center_lon)
-            wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
+            wx_series = (
+                weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)))
+                or weather_map.get((round(ch.center_lat, 3), round(ch.center_lon, 3)))
+                or {}
+            )
             t1_cloud, cloud_status = summarize_cloud_at_t1(wx_series, t1_pass.dt)
 
             settlement, self.ema_scores = settle_round(
@@ -347,8 +351,27 @@ class FireSpreadValidator:
 
         clusters = extract_fire_clusters(detections)
         top_clusters = clusters[:max_clusters]
+        clusters_by_id = {c.cluster_id: c for c in clusters}
 
-        coords = [(c.center_lat, c.center_lon) for c in top_clusters]
+        # Prune expired pending challenges first, then include coordinates of ALL active pending rounds
+        # so clusters that move outside top_clusters[:max_clusters] before T1 still receive real T1 cloud
+        # observations instead of being falsely voided as status=unknown.
+        self.receipt_store.prune_expired_pending(now_utc)
+        coords: list[tuple[float, float]] = []
+        seen_coords: set[tuple[float, float]] = set()
+        for c in top_clusters:
+            key = (round(c.center_lat, 3), round(c.center_lon, 3))
+            if key not in seen_coords:
+                seen_coords.add(key)
+                coords.append((c.center_lat, c.center_lon))
+        for ch_p, _, _ in self.receipt_store.get_pending_challenges_with_receipts():
+            c_p = clusters_by_id.get(ch_p.cluster_id)
+            lat_p = c_p.center_lat if c_p is not None else ch_p.center_lat
+            lon_p = c_p.center_lon if c_p is not None else ch_p.center_lon
+            key = (round(lat_p, 3), round(lon_p, 3))
+            if key not in seen_coords:
+                seen_coords.add(key)
+                coords.append((lat_p, lon_p))
         weather_map = fetch_weather_batch(coords, past_days=8, forecast_days=2)
 
         location_map: dict[str, str] = {}
@@ -370,7 +393,6 @@ class FireSpreadValidator:
         )
 
         # 1A. First settle any pending LIVE rounds whose pre-outcome receipts were stored before T1 (B-01!)
-        self.receipt_store.prune_expired_pending(now_utc)
         verified_rounds: list[RoundSettlement] = self.settle_pending_receipts(
             clusters=clusters,
             weather_map=weather_map,
