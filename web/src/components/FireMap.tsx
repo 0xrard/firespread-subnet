@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, Info, X } from "lucide-react";
 import maplibregl from "maplibre-gl";
+import WindStreamOverlay from "@/components/WindStreamOverlay";
 import { buildSmoothContourGeoJSON } from "@/lib/contours";
 import type { LiveForecast, VerifiedRound } from "@/lib/types";
 
@@ -150,64 +151,6 @@ function buildAnchorPointsGeoJSON(
   return { type: "FeatureCollection", features };
 }
 
-function buildWindLineGeoJSON(
-  centerLat: number,
-  centerLon: number,
-  ux: number,
-  uy: number
-): GeoJSON.FeatureCollection<GeoJSON.LineString> {
-  const speed = Math.hypot(ux, uy);
-  if (speed < 0.5) {
-    return { type: "FeatureCollection", features: [] };
-  }
-  const cosLat = Math.max(0.1, Math.cos((centerLat * Math.PI) / 180));
-  const lenKm = Math.min(9.0, Math.max(3.5, speed * 0.28));
-  const nx = ux / speed;
-  const ny = uy / speed;
-  const endLat = centerLat + (ny * lenKm) / 111.32;
-  const endLon = centerLon + (nx * lenKm) / (111.32 * cosLat);
-
-  const headKm = 1.3;
-  const leftX = nx * Math.cos(2.55) - ny * Math.sin(2.55);
-  const leftY = nx * Math.sin(2.55) + ny * Math.cos(2.55);
-  const rightX = nx * Math.cos(-2.55) - ny * Math.sin(-2.55);
-  const rightY = nx * Math.sin(-2.55) + ny * Math.cos(-2.55);
-
-  const lLat = endLat + (leftY * headKm) / 111.32;
-  const lLon = endLon + (leftX * headKm) / (111.32 * cosLat);
-  const rLat = endLat + (rightY * headKm) / 111.32;
-  const rLon = endLon + (rightX * headKm) / (111.32 * cosLat);
-
-  return {
-    type: "FeatureCollection",
-    features: [
-      {
-        type: "Feature",
-        properties: { speed },
-        geometry: {
-          type: "LineString",
-          coordinates: [
-            [centerLon, centerLat],
-            [endLon, endLat],
-          ],
-        },
-      },
-      {
-        type: "Feature",
-        properties: { speed },
-        geometry: {
-          type: "LineString",
-          coordinates: [
-            [lLon, lLat],
-            [endLon, endLat],
-            [rLon, rLat],
-          ],
-        },
-      },
-    ],
-  };
-}
-
 export default function FireMap({
   liveForecasts,
   verifiedRounds,
@@ -226,6 +169,7 @@ export default function FireMap({
 }: FireMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const [mapInstance, setMapInstance] = useState<maplibregl.Map | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
   const styleReadyRef = useRef(false);
   const onDismissSheetRef = useRef(onDismissSheet);
@@ -306,12 +250,6 @@ export default function FireMap({
         })
       : ({ type: "FeatureCollection", features: [] } as GeoJSON.FeatureCollection<GeoJSON.Polygon>);
 
-    const windFC = buildWindLineGeoJSON(
-      activeItem.center_lat,
-      activeItem.center_lon,
-      activeItem.weather.ux,
-      activeItem.weather.uy
-    );
     const t0PointsFC = buildAnchorPointsGeoJSON(t0Anchors);
 
     return {
@@ -322,7 +260,6 @@ export default function FireMap({
       smoothCoreFC,
       smoothT0FC,
       smoothT1FC,
-      windFC,
       t0PointsFC,
     };
   }, [activeItem, activeProbGrid, mapMode, selectedAudit]);
@@ -571,19 +508,6 @@ export default function FireMap({
         paint: { "raster-opacity": 0.92 },
       });
 
-      // Wind direction arrow
-      map.addSource("wind-line", { type: "geojson", data: emptyFC });
-      map.addLayer({
-        id: "wind-vector",
-        type: "line",
-        source: "wind-line",
-        paint: {
-          "line-color": "#38bdf8",
-          "line-width": 2.8,
-          "line-opacity": 0.9,
-        },
-      });
-
       // Exact NASA VIIRS pixel pinpoints
       map.addSource("t0-points", { type: "geojson", data: emptyFC });
       map.addLayer({
@@ -639,10 +563,12 @@ export default function FireMap({
     });
 
     mapRef.current = map;
+    setMapInstance(map);
 
     return () => {
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
+      setMapInstance(null);
       map.remove();
       mapRef.current = null;
       styleReadyRef.current = false;
@@ -667,7 +593,6 @@ export default function FireMap({
       setSrc("smooth-core", layersData.smoothCoreFC);
       setSrc("smooth-t0", layersData.smoothT0FC);
       setSrc("smooth-t1", layersData.smoothT1FC);
-      setSrc("wind-line", layersData.windFC);
       setSrc("t0-points", layersData.t0PointsFC);
 
       const isSmooth = visualStyle === "smooth";
@@ -964,9 +889,19 @@ export default function FireMap({
   return (
     <div className="relative h-full w-full overflow-hidden rounded-2xl border border-white/10 bg-[#0b0e14]">
       <div ref={containerRef} className="h-full w-full" />
+      {activeItem && (
+        <WindStreamOverlay
+          map={mapInstance}
+          centerLat={activeItem.center_lat}
+          centerLon={activeItem.center_lon}
+          ux={activeItem.weather.ux}
+          uy={activeItem.weather.uy}
+          windSpeedKmh={activeItem.weather.wind_speed_kmh}
+        />
+      )}
 
       {/* Minimal Top Overlay Bar — aligned to card inner grid (left-3.5 / 14px) */}
-      <div className="pointer-events-none absolute left-3.5 right-3.5 top-3 flex items-start justify-between gap-1.5 sm:gap-2">
+      <div className="pointer-events-none absolute left-3.5 right-3.5 top-3 z-10 flex items-start justify-between gap-1.5 sm:gap-2">
         <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
           <button
             type="button"
@@ -1056,7 +991,28 @@ export default function FireMap({
                   Next 12h risk
                 </span>
                 <span className="flex items-center gap-1 whitespace-nowrap">
-                  <span className="h-0.5 w-2.5 bg-sky-400 sm:w-3" />
+                  <svg
+                    viewBox="0 0 18 10"
+                    className="h-2.5 w-4 shrink-0 overflow-visible"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M1 3.2 Q 7 1.8, 16.5 3.2"
+                      fill="none"
+                      stroke="#7dd3fc"
+                      strokeWidth="1.5"
+                      strokeLinecap="round"
+                      className="wind-flow-streak"
+                    />
+                    <path
+                      d="M1.5 7.2 Q 8 8.4, 15.5 7.0"
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeWidth="1.35"
+                      strokeLinecap="round"
+                      className="wind-flow-streak-delayed"
+                    />
+                  </svg>
                   Wind
                 </span>
                 {mapMode === "audit" && (

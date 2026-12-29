@@ -164,8 +164,35 @@ h3 {
   animation: pulse-ember 2.2s ease-in-out infinite;
 }
 
+@keyframes wind-flow-dash {
+  0% {
+    stroke-dashoffset: 18;
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.45;
+  }
+}
+
+.wind-flow-streak {
+  stroke-dasharray: 9 9;
+  animation: wind-flow-dash 1.6s linear infinite;
+}
+
+.wind-flow-streak-delayed {
+  stroke-dasharray: 9 9;
+  animation: wind-flow-dash 1.6s linear infinite;
+  animation-delay: -0.8s;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .ember-pulse {
+  .ember-pulse,
+  .wind-flow-streak,
+  .wind-flow-streak-delayed {
     animation: none;
   }
 }
