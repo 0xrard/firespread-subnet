@@ -110,31 +110,37 @@ CLIMATOLOGY_PRIOR_STRENGTH_ROUNDS = 10.0  # Equal-round shrinkage preventing 1 o
 CLIMATOLOGY_MIN_RATE = 0.008              # Floor preventing LogLoss blow-up on rare outer-ring ignitions
 
 # Continuous cliff-free 5-channel anti-Sybil & soft arrival-ordered cluster sharing (A3 + A4)
-CLUSTER_RESIDUAL_COS_FLOOR = 0.72   # Residual cosine floor (catches smooth-noise & correlated clones)
-CLUSTER_RESIDUAL_COS_SPAN = 0.24    # Smooth ramp from floor to 1.0 (zero cliff!)
+CLUSTER_RESIDUAL_COS_FLOOR = 0.84   # Residual cosine floor (avoids false-flagging independent physics while catching correlated clones)
+CLUSTER_RESIDUAL_COS_SPAN = 0.15    # Smooth ramp from floor to 1.0 (zero cliff!)
 CLUSTER_L1_DECAY_SCALE = 0.12       # Smoothed L1 decay modulating residual cosine
 CLUSTER_AFF_VCOS_FLOOR = 0.960      # Scale/shrink-invariant raw cosine floor (catches shrink->mean)
 CLUSTER_AFF_VCOS_SPAN = 0.035       # Smooth ramp for affine/shrink coalitions
 CLUSTER_AFF_L1_DECAY_SCALE = 0.25   # Gentle L1 decay for affine/shrink coalitions
 CLUSTER_PROX_L1_SCALE = 0.012       # Tight raw-space L1 proximity scale (near-clones only; 0.019 false-flagged independent physics)
-CLUSTER_PROX_VCOS_FLOOR = 0.88      # Raw cosine floor for tight proximity cluster detection
-CLUSTER_PROX_VCOS_SPAN = 0.10
+CLUSTER_PROX_VCOS_FLOOR = 0.94      # Tight raw cosine floor for proximity cluster detection
+CLUSTER_PROX_VCOS_SPAN = 0.06
 # Detail (high-pass) channel: a smooth-noise clone keeps the base forecast's fine detail while its
-# low-frequency field diverges, so affine-invariant high-pass residual stays small even at large L1.
+# low-frequency field diverges, so core-masked affine-invariant high-pass residual stays small even
+# at amp=0.15 where outer-ROI zero-clipping would otherwise inject edge noise.
 CLUSTER_DETAIL_HP_K = 9             # Moving-average window removed to isolate fine detail
-CLUSTER_DETAIL_AFFRESID_CEIL = 0.62 # High-pass affine residual at/below which detail identity ramps in
-CLUSTER_DETAIL_AFFRESID_SPAN = 0.35
-CLUSTER_DETAIL_VCOS_FLOOR = 0.82    # Raw cosine floor for the detail channel
-CLUSTER_DETAIL_VCOS_SPAN = 0.15
+CLUSTER_DETAIL_CORE_QUANTILE = 0.65 # Active unclipped core quantile avoiding outer-ROI zero-clip distortion
+CLUSTER_DETAIL_AFFRESID_CEIL = 0.39 # Tight high-pass affine residual ceiling (catches amp=0.15 clones without hitting honest physics)
+CLUSTER_DETAIL_AFFRESID_SPAN = 0.11
+CLUSTER_DETAIL_VCOS_FLOOR = 0.58    # Raw cosine floor for the detail channel (survives amp=0.15 low-freq drift)
+CLUSTER_DETAIL_VCOS_SPAN = 0.14
 CLUSTER_DETAIL_L1_FLOOR = 0.020     # Detail channel only rescues large-L1 (smooth-perturbed) pairs
 CLUSTER_DETAIL_L1_SPAN = 0.015
-CLUSTER_DETAIL_CAP = 0.95           # Detail channel alone never claims exact-clone certainty
+CLUSTER_DETAIL_CAP = 0.98           # Detail channel alone never claims exact-clone certainty
 CLUSTER_IID_SMOOTH_K = 7            # 1D moving-average window separating i.i.d. pixel noise from spatial physics
-CLUSTER_IID_RATIO_CEIL = 0.64       # Noise-cancellation ratio (sm_l1/raw_l1) below which diffs look like i.i.d. noise
-CLUSTER_IID_RATIO_SPAN = 0.18
-CLUSTER_IID_SM_L1_SCALE = 0.022     # Smoothed L1 scale after denoising
-CLUSTER_IID_VCOS_FLOOR = 0.65       # Denoised cosine floor (ensures random unrelated forecasts stay at 0)
-CLUSTER_IID_VCOS_SPAN = 0.22
+CLUSTER_IID_RATIO_CEIL = 0.60       # Affine-aligned noise-cancellation ratio below which diffs look like i.i.d. noise
+CLUSTER_IID_RATIO_SPAN = 0.16
+CLUSTER_IID_SM_L1_SCALE = 0.024     # Smoothed affine-aligned L1 scale after denoising
+CLUSTER_IID_VCOS_FLOOR = 0.78       # Denoised cosine floor (ensures random unrelated forecasts stay at 0)
+CLUSTER_IID_VCOS_SPAN = 0.14
+CLUSTER_IID_STDMAD_CEIL = 1.48      # Active-diff std/MAD ceiling (i.i.d. uniform/sign/gauss sit at 1.00-1.33; spatial physics diffs sit >=1.50)
+CLUSTER_IID_STDMAD_SPAN = 0.16
+CLUSTER_IID_AC1_CEIL = 0.55         # Lag-1 autocorrelation ceiling (i.i.d. noise ~0.0-0.33; isotropic-vs-wind physics sits >=0.66)
+CLUSTER_IID_AC1_SPAN = 0.20
 CLUSTER_SOFT_EXPONENT = 1.15        # Soft coalition sharing exponent (~0.85-1.0 total for noisy/smooth/shrink clones; exact clones stay 1/k^2)
 CLUSTER_KERNEL_FLOOR = 0.35         # Retained for backward-compatible imports
 EXACT_CLONE_SIM_THRESHOLD = 0.985   # Exact/near-exact duplicate threshold

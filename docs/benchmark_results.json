@@ -16,7 +16,7 @@
       "avg_log_loss": 0.18303,
       "avg_proper_loss": 0.13661,
       "pooled_skill_vs_climatology": 0.0318,
-      "normalized_weight": 0.2671
+      "normalized_weight": 0.2534
     },
     {
       "uid": 1,
@@ -27,7 +27,7 @@
       "avg_log_loss": 0.18547,
       "avg_proper_loss": 0.13872,
       "pooled_skill_vs_climatology": 0.0169,
-      "normalized_weight": 0.5707
+      "normalized_weight": 0.5841
     },
     {
       "uid": 2,
@@ -38,7 +38,7 @@
       "avg_log_loss": 0.18958,
       "avg_proper_loss": 0.1411,
       "pooled_skill_vs_climatology": 0.0001,
-      "normalized_weight": 0.1622
+      "normalized_weight": 0.1624
     },
     {
       "uid": 4,

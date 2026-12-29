@@ -41,15 +41,20 @@ from firespread.config import (
     CLUSTER_DETAIL_AFFRESID_CEIL,
     CLUSTER_DETAIL_AFFRESID_SPAN,
     CLUSTER_DETAIL_CAP,
+    CLUSTER_DETAIL_CORE_QUANTILE,
     CLUSTER_DETAIL_HP_K,
     CLUSTER_DETAIL_L1_FLOOR,
     CLUSTER_DETAIL_L1_SPAN,
     CLUSTER_DETAIL_VCOS_FLOOR,
     CLUSTER_DETAIL_VCOS_SPAN,
+    CLUSTER_IID_AC1_CEIL,
+    CLUSTER_IID_AC1_SPAN,
     CLUSTER_IID_RATIO_CEIL,
     CLUSTER_IID_RATIO_SPAN,
     CLUSTER_IID_SM_L1_SCALE,
     CLUSTER_IID_SMOOTH_K,
+    CLUSTER_IID_STDMAD_CEIL,
+    CLUSTER_IID_STDMAD_SPAN,
     CLUSTER_IID_VCOS_FLOOR,
     CLUSTER_IID_VCOS_SPAN,
     CLUSTER_KERNEL_FLOOR,
@@ -272,22 +277,94 @@ def _centered_cos_pos(a: np.ndarray, b: np.ndarray) -> float:
     return max(0.0, float(np.dot(ca, cb) / (na * nb)))
 
 
-def _highpass_affine_residual(a: np.ndarray, b: np.ndarray, k: int = CLUSTER_DETAIL_HP_K) -> float:
-    """Affine-invariant fine-detail mismatch in [0, 1] (0 = identical detail up to scale).
+def _affine_aligned_iid_metrics(
+    a: np.ndarray,
+    b: np.ndarray,
+    k: int = CLUSTER_IID_SMOOTH_K,
+) -> tuple[float, float, float, float] | None:
+    """Symmetric affine-aligned denoising & whiteness metrics for `s_iid`.
 
-    Removing a moving average isolates fine spatial detail. A smooth-noise clone
-    (base + low-frequency field) keeps the base detail almost exactly, while an
-    independently modelled forecast that diverges by the same L1 amount also
-    diverges in detail. Returns 1.0 (no detail evidence) for flat forecasts.
+    Fits positive-slope linear projections `b ≈ c0 + c1*a` and `a ≈ c0' + c1'*b` so
+    `shrink-to-mean + i.i.d. noise` coalitions cannot mask i.i.d. cancellation behind a
+    global amplitude shift. Also returns active-diff `std/MAD` (peakedness) and `|ac1|`
+    (lag-1 spatial autocorrelation) so spatially structured differences between honest
+    independent physics/ML models are cleanly separated from white pixel noise.
+    """
+    ca = a - float(np.mean(a))
+    cb = b - float(np.mean(b))
+    va = float(np.dot(ca, ca))
+    vb = float(np.dot(cb, cb))
+    if va < 1e-12 or vb < 1e-12:
+        return None
+    cov = float(np.dot(ca, cb))
+    if cov <= 0.0:
+        return None
+    slope_ab = cov / va
+    slope_ba = cov / vb
+    if slope_ab <= 0.2 or slope_ba <= 0.2:
+        return None
+
+    def _dir_metrics(d: np.ndarray) -> tuple[float, float, float, float]:
+        mad = float(np.mean(np.abs(d)))
+        sm = float(np.mean(np.abs(_smooth_1d(d, k))))
+        if mad <= 1e-9:
+            return 0.0, 0.0, 1.0, 0.0
+        nr = sm / mad
+        nz = np.abs(d) > 0.002
+        dnz = d[nz] if int(np.sum(nz)) >= 8 else d
+        mad_nz = float(np.mean(np.abs(dnz)))
+        std_mad_nz = float(np.std(dnz)) / max(mad_nz, 1e-9) if mad_nz > 1e-9 else 1.0
+        if len(d) >= 4:
+            d0 = d[:-1] - float(np.mean(d[:-1]))
+            d1 = d[1:] - float(np.mean(d[1:]))
+            denom = float(np.linalg.norm(d0) * np.linalg.norm(d1))
+            abs_ac1 = abs(float(np.dot(d0, d1) / denom)) if denom > 1e-12 else 0.0
+        else:
+            abs_ac1 = 0.0
+        return nr, sm, std_mad_nz, abs_ac1
+
+    nr_ab, sm_ab, flat_ab, ac_ab = _dir_metrics(cb - slope_ab * ca)
+    nr_ba, sm_ba, flat_ba, ac_ba = _dir_metrics(ca - slope_ba * cb)
+    return (
+        0.5 * (nr_ab + nr_ba),
+        min(sm_ab, sm_ba),
+        0.5 * (flat_ab + flat_ba),
+        0.5 * (ac_ab + ac_ba),
+    )
+
+
+def _highpass_affine_residual(
+    a: np.ndarray,
+    b: np.ndarray,
+    k: int = CLUSTER_DETAIL_HP_K,
+    core_q: float = CLUSTER_DETAIL_CORE_QUANTILE,
+) -> float:
+    """Core-masked symmetric affine-invariant fine-detail mismatch in [0, 1].
+
+    Computes high-pass detail on the unbroken ROI vector (preserving spatial adjacency)
+    then evaluates positive-scale projection residual on the active unclipped core so
+    outer-ROI zero-clipping from large smooth perturbations (e.g. amp=0.15) does not
+    inject spurious high-pass corner energy. Returns 1.0 for flat or inverted detail.
     """
     ha = a - _smooth_1d(a, k)
     hb = b - _smooth_1d(b, k)
+
+    score = 0.5 * (a + b)
+    thresh = max(0.02, float(np.quantile(score, core_q)))
+    core = (a > 0.005) & (b > 0.005) & (a < 0.995) & (b < 0.995) & (score >= thresh)
+    if int(np.sum(core)) >= 8:
+        ha = ha[core]
+        hb = hb[core]
+
     na = float(np.linalg.norm(ha))
     nb = float(np.linalg.norm(hb))
     if na < 1e-9 or nb < 1e-9:
         return 1.0
-    scale = float(np.dot(ha, hb) / max(float(np.dot(ha, ha)), 1e-12))
-    return float(min(1.0, np.linalg.norm(hb - scale * ha) / nb))
+    dot_ab = float(np.dot(ha, hb))
+    if dot_ab <= 0.0:
+        return 1.0
+    cos_hp = min(1.0, max(0.0, dot_ab / (na * nb)))
+    return float(math.sqrt(max(0.0, 1.0 - cos_hp * cos_hp)))
 
 
 def residual_kernel_similarity(
@@ -306,14 +383,15 @@ def residual_kernel_similarity(
     3. Tight raw-space proximity (`s_prox`): catches near-clones at very small L1. The scale is
        deliberately tight: independent physics/ML/iso models routinely sit at L1 ~0.02-0.05 from
        each other, and a wider proximity channel false-flagged them as clones.
-    4. Denoised i.i.d.-noise detector (`s_iid`): compares 7-point smoothed L1 against raw L1 to
-       catch i.i.d. pixel noise (`uniform(-a, a)` or `sign +/-0.03`) without flagging spatially
-       distinct physical/ML models.
-    5. Fine-detail identity (`s_detail`): smoothing-invariant channel for smooth-noise clones.
-       Adding a low-frequency field moves raw L1 far enough to defeat proximity/residual
-       channels, but leaves the base forecast's high-pass detail intact; independent models
-       diverging by that much L1 diverge in detail too. Gated to large L1 so it only rescues
-       pairs the other channels miss, and capped below exact-clone certainty.
+    4. Affine-invariant denoised i.i.d.-noise detector (`s_iid`): projects out positive affine
+       scaling before testing noise cancellation, active-diff dispersion (`std/MAD`), and lag-1
+       autocorrelation (`|ac1|`). Catches pure i.i.d. pixel noise (`uniform`, `Gaussian`, `sign`)
+       and hybrid `shrink + i.i.d.` coalitions while leaving spatially structured physical/ML
+       differences near zero similarity.
+    5. Core-masked fine-detail identity (`s_detail`): smoothing-invariant channel for smooth-noise
+       clones (including larger `amp=0.15` fields). Evaluating the high-pass residual on the active
+       unclipped core prevents outer-ROI zero-clipping from hiding shared fine structure while
+       staying tight enough to avoid false-flagging independent physics models.
     """
     raw_a = v1 if v1 is not None else r1
     raw_b = v2 if v2 is not None else r2
@@ -328,7 +406,6 @@ def residual_kernel_similarity(
     sv_b = _smooth_1d(raw_b, CLUSTER_IID_SMOOTH_K)
     sm_l1 = float(np.mean(np.abs(sv_a - sv_b)))
     sm_vcos = _centered_cos_pos(sv_a, sv_b)
-    noise_ratio = sm_l1 / max(l1, 1e-9)
 
     s_res = max(0.0, min(1.0, (rcos - CLUSTER_RESIDUAL_COS_FLOOR) / CLUSTER_RESIDUAL_COS_SPAN)) * math.exp(
         -sm_l1 / CLUSTER_L1_DECAY_SCALE
@@ -339,12 +416,23 @@ def residual_kernel_similarity(
     s_prox = math.exp(-((l1 / CLUSTER_PROX_L1_SCALE) ** 2)) * max(
         0.0, min(1.0, (vcos - CLUSTER_PROX_VCOS_FLOOR) / CLUSTER_PROX_VCOS_SPAN)
     )
-    w_iid = max(0.0, min(1.0, (CLUSTER_IID_RATIO_CEIL - noise_ratio) / CLUSTER_IID_RATIO_SPAN))
-    s_iid = (
-        w_iid
-        * math.exp(-((sm_l1 / CLUSTER_IID_SM_L1_SCALE) ** 2))
-        * max(0.0, min(1.0, (sm_vcos - CLUSTER_IID_VCOS_FLOOR) / CLUSTER_IID_VCOS_SPAN))
-    )
+
+    aff_iid = _affine_aligned_iid_metrics(raw_a, raw_b, CLUSTER_IID_SMOOTH_K)
+    if aff_iid is not None:
+        aff_nr, sm_aff_l1, std_mad_nz, abs_ac1 = aff_iid
+        w_iid = max(0.0, min(1.0, (CLUSTER_IID_RATIO_CEIL - aff_nr) / CLUSTER_IID_RATIO_SPAN))
+        w_flat = max(0.0, min(1.0, (CLUSTER_IID_STDMAD_CEIL - std_mad_nz) / CLUSTER_IID_STDMAD_SPAN))
+        w_ac = max(0.0, min(1.0, (CLUSTER_IID_AC1_CEIL - abs_ac1) / CLUSTER_IID_AC1_SPAN))
+        s_iid = (
+            w_iid
+            * w_flat
+            * w_ac
+            * math.exp(-((sm_aff_l1 / CLUSTER_IID_SM_L1_SCALE) ** 2))
+            * max(0.0, min(1.0, (sm_vcos - CLUSTER_IID_VCOS_FLOOR) / CLUSTER_IID_VCOS_SPAN))
+        )
+    else:
+        s_iid = 0.0
+
     s_detail = 0.0
     if l1 > CLUSTER_DETAIL_L1_FLOOR:
         hp_resid = _highpass_affine_residual(raw_a, raw_b)

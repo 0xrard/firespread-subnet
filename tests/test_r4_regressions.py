@@ -117,9 +117,9 @@ def _round_challenge(r):
 
 def test_r4_a3_independent_physics_not_false_flagged_on_snapshot():
     """Physics arriving after iso/ML keeps a healthy multiplier (no hard-zero,
-    no late-arrival punishment for moderate similarity)."""
+    no late-arrival punishment, and no s_iid false-positive on spatially structured diffs)."""
     rounds = _snapshot_rounds()
-    for arrivals, floor in (((50, 300, 600), 0.50), ((50, 50, 50), 0.60)):
+    for arrivals, floor in (((50, 300, 600), 0.85), ((50, 50, 50), 0.85)):
         ac_phys = []
         for r in rounds:
             ch = _round_challenge(r)
@@ -131,7 +131,7 @@ def test_r4_a3_independent_physics_not_false_flagged_on_snapshot():
             )
             ac_phys.append(mults[2][0])
         assert float(np.mean(ac_phys)) >= floor
-        assert min(ac_phys) > 0.0
+        assert min(ac_phys) >= 0.70
 
 
 def _consensus(fcs, weights, g0, elev):
@@ -781,3 +781,108 @@ def test_ops_github_step_summary_and_workflow_require_supabase(tmp_path, monkeyp
     assert "*/30" not in wf_text
     assert "--require-supabase" in wf_text
     assert "exit 1" in wf_text
+
+
+def test_p1_a3_large_smooth_noise_and_hybrid_shrink_iid_coalitions_capped():
+    """Residual A3 closure: amp=0.15 smooth-noise (k=4 & k=8, across bases) and hybrid
+    shrink+iid / shrink+smooth / smooth+iid / Gaussian / sign coalitions stay <= 1.0."""
+    ch, g0, elev = _synthetic_challenge()
+    roi = compute_burnable_roi_mask(g0, elev)
+    base = compute_climatology_baseline(g0, elev)[roi]
+    iso_grid = np.array(ISO.predict_grid(ch), float)
+    ml_grid = np.array(ML.predict_grid(ch), float)
+    phys_grid = np.array(PHYS.predict_grid(ch), float)
+    v = iso_grid[roi]
+    mu = float(v.mean())
+
+    # 1. Larger smooth-noise amp=0.15 (was 1.263 on k=4): now <= 1.0 across bases & k=8
+    sm15_iso4 = [np.clip(iso_grid + _smooth_noise(50 + i, 0.15), 0, 1)[roi] for i in range(4)]
+    sm15_iso8 = [np.clip(iso_grid + _smooth_noise(50 + i, 0.15), 0, 1)[roi] for i in range(8)]
+    sm15_ml4 = [np.clip(ml_grid + _smooth_noise(50 + i, 0.15), 0, 1)[roi] for i in range(4)]
+    sm15_ph4 = [np.clip(phys_grid + _smooth_noise(50 + i, 0.15), 0, 1)[roi] for i in range(4)]
+    assert _total(sm15_iso4, base) <= 1.00
+    assert _total(sm15_iso8, base) <= 1.00
+    assert _total(sm15_ml4, base) <= 1.00
+    assert _total(sm15_ph4, base) <= 1.00
+    seed_totals = [
+        _total([np.clip(iso_grid + _smooth_noise(s + i, 0.15), 0, 1)[roi] for i in range(4)], base)
+        for s in (50, 7, 123, 999, 2026)
+    ]
+    assert float(np.median(seed_totals)) <= 1.00
+    assert max(seed_totals) <= 1.15
+
+    # 2. Hybrid shrink + i.i.d. (was 1.221 / 1.618): now <= 1.0 across ±0.02..±0.04
+    for amp in (0.02, 0.03, 0.04):
+        vecs = [
+            np.clip(mu + a * (v - mu) + np.random.default_rng(50 + i).uniform(-amp, amp, len(v)), 0, 1)
+            for i, a in enumerate((1.0, 0.8, 0.6, 0.4))
+        ]
+        assert _total(vecs, base) <= 1.00
+
+    # 3. Other hybrids & i.i.d. variants: shrink+smooth, smooth+iid, clim+iid, Gaussian, sign
+    shr_sm = [
+        np.clip(mu + a * (v - mu) + _smooth_noise(50 + i, 0.08)[roi], 0, 1)
+        for i, a in enumerate((1.0, 0.85, 0.70, 0.55))
+    ]
+    sm_iid = [
+        np.clip(
+            np.clip(iso_grid + _smooth_noise(50 + i, 0.10), 0, 1)[roi]
+            + np.random.default_rng(80 + i).uniform(-0.02, 0.02, len(v)),
+            0,
+            1,
+        )
+        for i in range(4)
+    ]
+    clim_iid = [
+        np.clip(a * v + (1.0 - a) * base + np.random.default_rng(50 + i).uniform(-0.02, 0.02, len(v)), 0, 1)
+        for i, a in enumerate((1.0, 0.8, 0.6, 0.4))
+    ]
+    gauss4 = [np.clip(v + np.random.default_rng(50 + i).normal(0.0, 0.025, len(v)), 0, 1) for i in range(4)]
+    sign4 = [np.clip(v + np.random.default_rng(50 + i).choice([-0.03, 0.03], len(v)), 0, 1) for i in range(4)]
+    for coalition in (shr_sm, sm_iid, clim_iid, gauss4, sign4):
+        assert _total(coalition, base) <= 1.00
+
+
+def test_p1_a3_kernel_symmetry_and_zero_random_noise_false_similarity():
+    """Similarity kernel is strictly symmetric, assigns 0.0 to RandomNoise vs honest models,
+    and preserves all 3 honest reference models >= 0.90 across the 18 snapshot rounds."""
+    from firespread.scoring import residual_kernel_similarity
+
+    ch, g0, elev = _synthetic_challenge()
+    roi = compute_burnable_roi_mask(g0, elev)
+    base = compute_climatology_baseline(g0, elev)[roi]
+    iso_v = np.array(ISO.predict_grid(ch), float)[roi]
+    ml_v = np.array(ML.predict_grid(ch), float)[roi]
+    phys_v = np.array(PHYS.predict_grid(ch), float)[roi]
+    mu = float(iso_v.mean())
+
+    # RandomNoise adversary must have 0.0 similarity against every honest model
+    rand_v = np.random.default_rng(99).uniform(0.05, 0.95, len(iso_v))
+    for hv in (iso_v, ml_v, phys_v):
+        assert residual_kernel_similarity(rand_v - base, hv - base, rand_v, hv) == 0.0
+
+    # Strict symmetry k(a, b) == k(b, a) across honest, smooth-noise, and shrink+iid pairs
+    sm15_v = np.clip(np.array(ISO.predict_grid(ch), float) + _smooth_noise(50, 0.15), 0, 1)[roi]
+    shr_iid_v = np.clip(mu + 0.5 * (iso_v - mu) + np.random.default_rng(51).uniform(-0.03, 0.03, len(iso_v)), 0, 1)
+    for a, b in ((iso_v, ml_v), (iso_v, phys_v), (ml_v, phys_v), (iso_v, sm15_v), (iso_v, shr_iid_v)):
+        kab = residual_kernel_similarity(a - base, b - base, a, b)
+        kba = residual_kernel_similarity(b - base, a - base, b, a)
+        assert abs(kab - kba) <= 1e-12
+
+    # All 3 honest models stay >= 0.90 mean anti-copy multiplier across the 18 snapshot rounds
+    rounds = _snapshot_rounds()
+    for arrivals in ((50, 300, 600), (50, 50, 50)):
+        means = [[], [], []]
+        for r in rounds:
+            ch_r = _round_challenge(r)
+            roi_r = compute_burnable_roi_mask(ch_r.fire_grid_t0, ch_r.elevation_grid)
+            b_r = compute_climatology_baseline(ch_r.fire_grid_t0, ch_r.elevation_grid)[roi_r]
+            vecs_r = [np.array(m.predict_grid(ch_r), float)[roi_r] for m in (ISO, ML, PHYS)]
+            mults = compute_anti_copy_multipliers(
+                vecs_r, list(arrivals), baseline_vector=b_r, arrival_times_ms=list(arrivals)
+            )
+            for idx in range(3):
+                means[idx].append(mults[idx][0])
+        for idx in range(3):
+            assert float(np.mean(means[idx])) >= 0.90
+
