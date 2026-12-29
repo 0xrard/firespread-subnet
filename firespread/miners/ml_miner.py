@@ -2,19 +2,23 @@
 
 Supports strictly walk-forward out-of-sample fitting on past verified NASA satellite passes
 using equal-round weighted burnable-land training:
-  Stage 0 (Analytical Base Margin): continuous radial decay, bounded local front contact,
-          isolated-ember burnout, zero-mean downwind advection, upslope, VPD / 0-7cm soil
-          moisture, T1-aligned diurnal solar flare/cooling, real FRP intensity, and
+  Stage 0 (Analytical Base Margin): calibrated radial decay, discrete topological perimeter
+          concavity (log-neighbor contact at 1.5km & 3km), isolated-ember burnout, saturated
+          calm-to-active wind energy, zero-referenced downwind advection, upslope, VPD / 0-7cm
+          soil moisture, T1-aligned diurnal solar flare/cooling, real FRP intensity, and
           Sentinel-2 10m Land Cover fuel load.
-  Stage 1 (Offset Logistic Residual): exact convex L2-regularized Newton-Raphson IRLS
-          offset logistic update (`eta = prior + Z @ theta`) that stays anchored at small N
-          and adapts regional intercept/feature slopes as verified rounds accumulate.
-  Stage 2 (Functional Residual HistGBR): shallow regularized `HistGradientBoostingRegressor`
-          fit on weighted Newton pseudo-residuals `(y - p_cal) / h_cal`, blended smoothly via
-          Bayesian precision shrinkage `n / (n + 24)`.
+  Stage 1 (Scale-Safe Offset Logistic Residual): exact convex Newton-Raphson IRLS with true
+          round-unit weights, hierarchical Empirical-Bayes L2 shrinkage (`reg_base=6`,
+          `reg_cov=20`), and physical-scale standardization floors (`sd >= 0.35`, `|z| <= 3`)
+          that eliminate small-N OOD logit explosions when weather/fuel regimes shift.
+  Stage 2 (Spatial Residual HistGBR): shallow regularized `HistGradientBoostingRegressor`
+          restricted to spatially modulated features (no round-constant fire-ID memorization),
+          fit on weighted Newton pseudo-residuals and blended via `0.10 * n / (n + 24)`.
 """
 
 from __future__ import annotations
+
+import math
 
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
@@ -35,7 +39,7 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
             uid=uid,
             hotkey=hotkey,
             miner_name=miner_name,
-            model_family="Base-Margin Residual Logit + HistGBR (Diurnal Decay + VPD + Sentinel-2 Fuel)",
+            model_family="Base-Margin Residual Logit + HistGBR (Topological Concavity, Diurnal Decay, VPD & Fuel)",
         )
         self._res_w: np.ndarray | None = None
         self._res_mu: np.ndarray | None = None
@@ -59,10 +63,11 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
 
     @classmethod
     def _prior_logits(cls, challenge: FireChallenge, X_rich: np.ndarray) -> np.ndarray:
-        """Calibrated scale-safe continuous spatial, wind/slope, diurnal fire-decay, VPD & fuel base margin."""
+        """Calibrated scale-safe spatial, topological concavity, wind/slope, diurnal fire-decay, VPD & fuel prior."""
         g0 = X_rich[:, 0]
         dist = X_rich[:, 1]
         nbr1 = X_rich[:, 3]
+        nbr3 = X_rich[:, 4]
         dw = X_rich[:, 5]
         cw = X_rich[:, 6]
         upslope = X_rich[:, 7]
@@ -77,10 +82,9 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         ember_decay = X_rich[:, 25]
         precip = max(0.0, float(challenge.weather.precip_mm))
 
-        # Smooth continuous radial log-odds curve calibrated to empirical distance & neighbor-contact rates:
-        # d=0: ~35.9%, d=1.0: ~20.8%, d=1.41: ~12.3%, d=2.0: ~5.5%, d=3.0: ~2.6%, d=5.0: ~0.9%
-        unburned_logit = 0.16 - 1.50 * np.minimum(dist, 2.2) - 0.58 * np.maximum(0.0, dist - 2.2)
-        base_logit = np.where(g0 > 0.0, -0.58, unburned_logit)
+        # Calibrated radial log-odds curve across burning, active-front, and outer-ROI regimes
+        unburned_logit = 0.14 - 1.56 * np.minimum(dist, 2.2) - 0.56 * np.maximum(0.0, dist - 2.2)
+        base_logit = np.where(g0 > 0.0, -0.74, unburned_logit)
 
         # FFDI / Rothermel super-linear wind-dryness coupling (phi_w ~ U^1.85):
         # stays calm on mild passes, forms a sharp directional plume under hot dry gales
@@ -88,34 +92,41 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         dry_val = float(dry[0]) if len(dry) else 0.5
         adv_idx = min(2.1, ((wspd / 25.0) ** 1.85) * (0.35 + 1.05 * dry_val))
 
-        # Bounded local front contact (concave pockets ignite hotter; narrowed on crosswind flanks)
-        flank_shield = np.clip(1.0 - 0.55 * adv_idx * cw, 0.25, 1.0)
-        front_contact = np.where(
+        # Discrete topological perimeter concavity (log-neighbor contact at 1.5km & 3km):
+        # concave pockets ignite hotter than exposed tips, distinct from continuous Gaussian kernels
+        flank_shield = np.clip(1.0 - 0.56 * adv_idx * cw, 0.25, 1.0)
+        near_concavity = np.where(
             (g0 <= 0.0) & (dist <= 1.5),
-            0.20 * flank_shield * (np.minimum(nbr1, 3.0) - 1.75),
+            0.34 * 1.35 * flank_shield * (np.log1p(np.minimum(nbr1, 6.0)) - math.log1p(1.6)),
+            0.0,
+        )
+        mid_concavity = np.where(
+            (g0 <= 0.0) & (dist > 1.5) & (dist <= 3.5),
+            0.24 * 1.35 * (np.log1p(np.minimum(nbr3, 12.0)) - math.log1p(2.2)),
             0.0,
         )
         # Isolated burning pixel burnout (isolated embers decay faster than active contiguous fronts)
         iso_burnout = np.where(
             g0 > 0.0,
-            -0.55 * np.clip(ember_decay - 0.28, -0.22, 0.35),
+            0.14 * (np.log1p(np.minimum(nbr1, 6.0)) - math.log1p(1.8))
+            - 0.45 * np.clip(ember_decay - 0.28, -0.22, 0.35),
             0.0,
         )
 
-        # Directional wind advection with Rothermel lateral crosswind & backing-flank narrowing
+        # Directional wind advection with lateral crosswind & backing-flank narrowing
         unb_roi = (g0 <= 0.0) & (dist <= 5.0)
         dw_mean = float(np.mean(dw[unb_roi])) if np.any(unb_roi) else 0.0
         dw_eff = np.where(
             g0 <= 0.0,
-            1.60 * adv_idx * (dw - 0.50 * dw_mean)
-            - 0.72 * adv_idx * cw
-            - 0.30 * adv_idx * np.maximum(0.0, 0.22 - dw),
-            0.22 * adv_idx * np.clip(dw, -0.5, 0.5),
+            1.22 * adv_idx * (dw - 0.50 * dw_mean)
+            - 0.62 * adv_idx * cw
+            - 0.28 * adv_idx * np.maximum(0.0, 0.22 - dw),
+            0.18 * adv_idx * np.clip(dw, -0.5, 0.5),
         )
 
         # Use observed Open-Meteo VPD & 0-7cm soil moisture when available; keep dryness proxy otherwise
         dry_term = (
-            0.25 * (vpd_n - 0.85)
+            0.24 * (vpd_n - 0.85)
             if getattr(challenge.weather, "vpd_kpa", None) is not None
             else 0.22 * (dry - 0.50)
         )
@@ -124,17 +135,23 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
             if getattr(challenge.weather, "soil_moisture", None) is not None
             else 0.0
         )
+        # Saturated calm-to-active wind energy: calm fires decay faster while gales stay calibrated
+        w_act = min(1.0, wspd / 18.0) - 0.65
+        wind_energy = 0.38 * w_act
+
         # Radiative FRP persistence acts strongest on active burning cells, gently on immediate perimeter
-        frp_term = np.where(g0 > 0.0, 0.70 * frp_c, 0.18 * frp_c)
+        frp_term = np.where(g0 > 0.0, 0.68 * frp_c, 0.16 * frp_c)
 
         adj = (
-            dw_eff
-            + 0.45 * upslope
-            + front_contact
+            near_concavity
+            + mid_concavity
             + iso_burnout
+            + dw_eff
+            + 0.52 * upslope
             + dry_term
             + soil_term
-            + 0.18 * diur_t1                # T1 afternoon flare (+) vs nighttime cooling/decay (-)
+            + wind_energy
+            + 0.22 * diur_t1                # T1 afternoon flare (+) vs nighttime cooling/decay (-)
             - 0.14 * precip                 # Active rainfall damping
             - 0.10 * rain_wet               # 72h antecedent fuel wetting
             + frp_term                      # High-FRP persistence vs low-FRP smoldering decay
@@ -144,39 +161,49 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
 
     @staticmethod
     def _residual_design(X_rich: np.ndarray) -> np.ndarray:
-        """Compact orthogonal design matrix for L2-regularized offset logistic calibration."""
+        """Design matrix for scale-safe L2-regularized offset logistic calibration:
+        3 unscaled regime indicators (intercept, burning, active front) + 9 physical covariates."""
         n = X_rich.shape[0]
+        g0 = X_rich[:, 0]
+        dist = X_rich[:, 1]
+        is_front = ((g0 <= 0.0) & (dist <= 1.5)).astype(np.float64)
+        log_n1 = np.log1p(np.minimum(X_rich[:, 3], 6.0))
+        log_n3 = np.log1p(np.minimum(X_rich[:, 4], 12.0))
         return np.column_stack(
             [
                 np.ones(n, dtype=np.float64),     # 0: regional / seasonal intercept offset
-                X_rich[:, 0],                     # 1: is_burning_t0
-                np.minimum(X_rich[:, 1], 5.0),    # 2: clamped min_dist_km
-                X_rich[:, 12],                    # 3: diurnal_t1 (afternoon flare vs night decay)
-                X_rich[:, 21],                    # 4: vpd_norm
-                X_rich[:, 23],                    # 5: Sentinel-2 fuel_load
-                X_rich[:, 24],                    # 6: frp_intensity_centered
-                X_rich[:, 25],                    # 7: ember_decay
+                g0,                               # 1: is_burning_t0 regime offset
+                is_front,                         # 2: immediate active-front regime offset
+                log_n1 * (1.0 - g0),              # 3: near-front topological concavity
+                log_n3 * (1.0 - g0),              # 4: 3km neighborhood concavity
+                X_rich[:, 12],                    # 5: diurnal_t1 (afternoon flare vs night decay)
+                X_rich[:, 13],                    # 6: dw_wind_vpd advection interaction
+                X_rich[:, 7],                     # 7: upslope_score
+                X_rich[:, 21],                    # 8: vpd_norm
+                X_rich[:, 23],                    # 9: Sentinel-2 fuel_load
+                X_rich[:, 24],                    # 10: frp_intensity_centered
+                X_rich[:, 25],                    # 11: ember_decay
             ]
         )
 
     @staticmethod
     def _gbm_features(X_rich: np.ndarray, base_logit: np.ndarray) -> np.ndarray:
-        """Compact feature matrix for functional Newton-step residual HistGBR."""
+        """Strictly spatially modulated feature matrix for functional Newton-step residual HistGBR
+        (excludes round-constant weather scalars so shallow trees never memorize fire IDs)."""
         return np.column_stack(
             [
                 base_logit,                       # 0: analytical base-margin log-odds
                 X_rich[:, 0],                     # 1: is_burning_t0
                 X_rich[:, 1],                     # 2: min_dist_km
-                np.minimum(X_rich[:, 3], 4.0),    # 3: bounded nbr_1_5km
+                np.minimum(X_rich[:, 3], 6.0),    # 3: bounded nbr_1_5km
                 X_rich[:, 4],                     # 4: nbr_3km
                 X_rich[:, 5],                     # 5: downwind_score
                 X_rich[:, 7],                     # 6: upslope_score
-                X_rich[:, 12],                    # 7: diurnal_t1
-                X_rich[:, 18],                    # 8: antecedent_fuel_wetness
-                X_rich[:, 21],                    # 9: vpd_norm
-                X_rich[:, 23],                    # 10: Sentinel-2 fuel_load
-                X_rich[:, 24],                    # 11: frp_intensity_centered
-                X_rich[:, 25],                    # 12: ember_decay
+                X_rich[:, 13],                    # 7: dw_wind_vpd (spatially modulated advection)
+                X_rich[:, 14],                    # 8: diurnal_front (spatially modulated diurnal)
+                X_rich[:, 23],                    # 9: Sentinel-2 fuel_load
+                X_rich[:, 24],                    # 10: frp_intensity_centered
+                X_rich[:, 25],                    # 11: ember_decay
             ]
         )
 
@@ -201,7 +228,8 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
             res_xs.append(self._residual_design(X_rich)[roi])
             gbm_xs.append(self._gbm_features(X_rich, prior_l)[roi])
             ys.append((np.asarray(gt, dtype=np.float64).reshape(-1)[roi] > 0.0).astype(np.float64))
-            ws.append(np.full(cnt, 100.0 / cnt, dtype=np.float64))
+            # True round-unit weighting (total weight = 1.0 per verified round)
+            ws.append(np.full(cnt, 1.0 / cnt, dtype=np.float64))
 
         if not offsets:
             return False
@@ -214,16 +242,17 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         if len(np.unique(y_all)) < 2 or len(y_all) < 50:
             return False
 
-        # Standardize non-intercept residual covariates
-        mu = np.mean(Xr_all[:, 1:], axis=0)
-        sd = np.maximum(np.std(Xr_all[:, 1:], axis=0), 1e-6)
-        Z = np.column_stack([np.ones(len(y_all), dtype=np.float64), (Xr_all[:, 1:] - mu) / sd])
+        # Scale-safe covariate standardization: floor sd >= 0.35 and clip z in [-3, 3]
+        # Prevents OOD logit explosions when early passes have near-constant diurnal/slope/fuel values
+        mu = np.mean(Xr_all[:, 3:], axis=0)
+        sd = np.maximum(np.std(Xr_all[:, 3:], axis=0), 0.35)
+        Z_cov = np.clip((Xr_all[:, 3:] - mu) / sd, -3.0, 3.0)
+        Z = np.column_stack([Xr_all[:, :3], Z_cov])
 
-        # Stage 1: Exact convex L2-regularized Newton-Raphson IRLS with analytical offset
-        l2_reg = 1800.0
+        # Stage 1: Exact convex L2-regularized Newton-Raphson IRLS with hierarchical Empirical-Bayes prior
+        reg = np.array([6.0] * 3 + [20.0] * (Z.shape[1] - 3), dtype=np.float64)
         theta = np.zeros(Z.shape[1], dtype=np.float64)
-        reg = np.full(Z.shape[1], l2_reg, dtype=np.float64)
-        for _ in range(8):
+        for _ in range(10):
             eta = np.clip(off_all + Z @ theta, -10.0, 10.0)
             p = 1.0 / (1.0 + np.exp(-eta))
             grad = Z.T @ (w_all * (p - y_all)) + reg * theta
@@ -239,14 +268,14 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         p_cal = 1.0 / (1.0 + np.exp(-eta_cal))
         h_cal = np.maximum(p_cal * (1.0 - p_cal), 0.03)
         newton_target = np.clip((y_all - p_cal) / h_cal, -2.5, 2.5)
-        newton_w = w_all * h_cal
+        newton_w = (w_all * 100.0) * h_cal
 
         gbm = HistGradientBoostingRegressor(
             max_depth=2,
             max_iter=20,
-            learning_rate=0.05,
-            min_samples_leaf=75,
-            l2_regularization=80.0,
+            learning_rate=0.04,
+            min_samples_leaf=100,
+            l2_regularization=120.0,
             random_state=42,
         )
         gbm.fit(Xg_all, newton_target, sample_weight=newton_w)
@@ -273,13 +302,12 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
             and self._model is not None
         ):
             Zr_raw = self._residual_design(X_rich)
-            Z = np.column_stack(
-                [np.ones(Zr_raw.shape[0], dtype=np.float64), (Zr_raw[:, 1:] - self._res_mu) / self._res_sd]
-            )
+            Z_cov = np.clip((Zr_raw[:, 3:] - self._res_mu) / self._res_sd, -3.0, 3.0)
+            Z = np.column_stack([Zr_raw[:, :3], Z_cov])
             delta_lr = np.clip(Z @ self._res_w, -0.55, 0.55)
             Xg = self._gbm_features(X_rich, prior_l)
-            tree_shrink = 0.20 * (self._fitted_rounds / (self._fitted_rounds + 24.0))
-            delta_gb = np.clip(self._model.predict(Xg) * tree_shrink, -0.45, 0.45)
+            tree_shrink = 0.10 * (self._fitted_rounds / (self._fitted_rounds + 24.0))
+            delta_gb = np.clip(self._model.predict(Xg) * tree_shrink, -0.30, 0.30)
             final_logit = prior_l + delta_lr + delta_gb
         else:
             final_logit = prior_l

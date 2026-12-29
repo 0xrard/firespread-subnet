@@ -886,3 +886,111 @@ def test_p1_a3_kernel_symmetry_and_zero_random_noise_false_similarity():
         for idx in range(3):
             assert float(np.mean(means[idx])) >= 0.90
 
+
+def test_p2_reference_miners_ood_stability_and_snapshot_skill_gate():
+    """Point 2 (A1 reference-miner quality):
+    1. EmberML scale-safe standardization (sd >= 0.35, z clipped to [-3, 3]) prevents OOD logit
+       explosion when early training passes share near-constant diurnal/slope/fuel values and
+       a test pass shifts to night, steep terrain, or bare fuel.
+    2. Both EmberML-WindSlope and RothermelWind-CA clear the +1.0% strict zero-lookahead
+       walk-forward proper-skill gate on the committed 18-round real NASA snapshot.
+    """
+    from dataclasses import replace as dc_replace
+    from datetime import datetime, timedelta
+    from firespread.scoring import brier_and_logloss, fit_climatology_rates
+
+    # 1. OOD stability under degenerate/constant early training features
+    ch_base, g0, elev = _synthetic_challenge()
+    flat_elev = [[50.0] * 21 for _ in range(21)]
+    uniform_fuel = [[0.85] * 21 for _ in range(21)]
+    wx_day = WeatherContext(
+        temp_c=35.0, rh_pct=20.0, wind_speed_kmh=18.0, wind_to_deg=90.0,
+        ux=18.0, uy=0.0, cloud_cover_pct=5.0, vpd_kpa=3.2, soil_moisture=0.14,
+    )
+    train_ch, train_gt = [], []
+    for k in range(5):
+        # All 5 training rounds: flat terrain, identical daytime T1, identical fuel=0.85 -> std ~ 0!
+        ch_k = dc_replace(
+            ch_base, round_id=f"OOD-TR-{k}", center_lon=150.0,
+            t0_utc="2026-12-27T16:00:00Z", horizon_hours=12.0,
+            elevation_grid=flat_elev, weather=wx_day, fuel_grid=uniform_fuel,
+        )
+        g1_k = [row[:] for row in g0]
+        g1_k[10][12] = 1.0
+        if k % 2 == 0:
+            g1_k[10][10] = 0.0
+        train_ch.append(ch_k)
+        train_gt.append(g1_k)
+
+    ml_ood = CalibratedSpatioMLMiner(1, "hk_ml_ood")
+    assert ml_ood.fit_from_history(train_ch, train_gt) is True
+    assert ml_ood._res_sd is not None
+    assert float(np.min(ml_ood._res_sd)) >= 0.35
+
+    # Regime-shifted test round: overnight T1, steep hill, bare/water fuel, low VPD
+    steep_elev = [[50.0 + 25.0 * x for x in range(21)] for _ in range(21)]
+    mixed_fuel = [[0.0 if x == 12 else (0.15 if x == 13 else 0.95) for x in range(21)] for _ in range(21)]
+    wx_night = WeatherContext(
+        temp_c=16.0, rh_pct=78.0, wind_speed_kmh=6.0, wind_to_deg=270.0,
+        ux=-6.0, uy=0.0, cloud_cover_pct=30.0, vpd_kpa=0.4, soil_moisture=0.38,
+    )
+    ch_ood = dc_replace(
+        ch_base, round_id="OOD-TE-1", center_lon=150.0,
+        t0_utc="2026-12-28T04:00:00Z", horizon_hours=12.0,
+        elevation_grid=steep_elev, weather=wx_night, fuel_grid=mixed_fuel,
+    )
+    p_ood = np.asarray(ml_ood.predict_grid(ch_ood), dtype=float)
+    assert np.all(np.isfinite(p_ood))
+    assert float(p_ood.min()) >= 0.0 and float(p_ood.max()) <= 0.90
+    assert p_ood[10, 12] == 0.0  # Sentinel-2 water barrier still holds after OOD fit
+    assert float(p_ood.mean()) < 0.05  # Calm overnight damp fire never blows up
+
+    # 2. Strict zero-lookahead walk-forward skill >= +1.0% for BOTH EmberML & RothermelWind on SNAP-18
+    rounds = sorted(_snapshot_rounds(), key=lambda x: x["t0_utc"])
+    ml_wf = CalibratedSpatioMLMiner(1, "hk_ml_wf")
+    ph_wf = WindSlopePhysicsMiner(2, "hk_ph_wf")
+    past_ch, past_gt, past_t0 = [], [], []
+    bp_sum = ml_sum = ph_sum = 0.0
+    for r in rounds:
+        wx_d = r["weather"]
+        wx_r = WeatherContext(
+            temp_c=float(wx_d["temp_c"]), rh_pct=float(wx_d["rh_pct"]),
+            wind_speed_kmh=float(wx_d["wind_speed_kmh"]), wind_to_deg=float(wx_d["wind_to_deg"]),
+            ux=float(wx_d["ux"]), uy=float(wx_d["uy"]), cloud_cover_pct=float(wx_d["cloud_cover_pct"]),
+            precip_mm=float(wx_d.get("precip_mm", 0.0)),
+            antecedent_rain_72h_mm=float(wx_d.get("antecedent_rain_72h_mm", 0.0)),
+        )
+        g0_r, g1_r = r["fire_grid_t0"], r["ground_truth_grid_t1"]
+        ch_r = FireChallenge(
+            r["round_id"], r["cluster_id"], r["region"],
+            float(r["center_lat"]), float(r["center_lon"]),
+            r["t0_utc"], float(r["horizon_hours"]), 21, 1.0,
+            g0_r, [[50.0 if v > 0 else 0.0 for v in row] for row in g0_r],
+            [[25.0] * 21 for _ in range(21)], wx_r,
+        )
+        t0_dt = datetime.fromisoformat(ch_r.t0_utc.replace("Z", "+00:00"))
+        el_ch, el_gt, el_t0 = [], [], []
+        for pch, pgt, pt0 in zip(past_ch, past_gt, past_t0):
+            if datetime.fromisoformat(pch.t0_utc.replace("Z", "+00:00")) + timedelta(hours=pch.horizon_hours) <= t0_dt:
+                el_ch.append(pch)
+                el_gt.append(pgt)
+                el_t0.append(pt0)
+        if len(el_ch) >= 4:
+            ml_wf.fit_from_history(el_ch, el_gt)
+        clim = fit_climatology_rates(el_t0, el_gt) if len(el_t0) >= 3 else None
+        roi_r = compute_burnable_roi_mask(g0_r, ch_r.elevation_grid)
+        y_r = (np.asarray(g1_r, float)[roi_r] > 0.0).astype(float)
+        _, _, bp = brier_and_logloss(compute_climatology_baseline(g0_r, ch_r.elevation_grid, clim)[roi_r], y_r)
+        _, _, mp = brier_and_logloss(np.asarray(ml_wf.predict_grid(ch_r), float)[roi_r], y_r)
+        _, _, pp = brier_and_logloss(np.asarray(ph_wf.predict_grid(ch_r), float)[roi_r], y_r)
+        bp_sum += bp
+        ml_sum += mp
+        ph_sum += pp
+        past_ch.append(ch_r)
+        past_gt.append(g1_r)
+        past_t0.append(g0_r)
+
+    assert (bp_sum - ml_sum) / bp_sum >= 0.015, "EmberML must clearly clear the +1% walk-forward skill gate"
+    assert (bp_sum - ph_sum) / bp_sum >= 0.010, "RothermelWind-CA must clearly clear the +1% walk-forward skill gate"
+
+

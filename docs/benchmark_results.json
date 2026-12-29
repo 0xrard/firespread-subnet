@@ -16,29 +16,29 @@
       "avg_log_loss": 0.18303,
       "avg_proper_loss": 0.13661,
       "pooled_skill_vs_climatology": 0.0318,
-      "normalized_weight": 0.2534
+      "normalized_weight": 0.2344
     },
     {
       "uid": 1,
       "miner_name": "EmberML-WindSlope",
-      "model_family": "Base-Margin Residual Logit + HistGBR (Diurnal Decay + VPD + Sentinel-2 Fuel)",
+      "model_family": "Base-Margin Residual Logit + HistGBR (Topological Concavity, Diurnal Decay, VPD & Fuel)",
       "rounds": 18,
-      "avg_brier": 0.05282,
-      "avg_log_loss": 0.18547,
-      "avg_proper_loss": 0.13872,
-      "pooled_skill_vs_climatology": 0.0169,
-      "normalized_weight": 0.5841
+      "avg_brier": 0.05263,
+      "avg_log_loss": 0.18472,
+      "avg_proper_loss": 0.13817,
+      "pooled_skill_vs_climatology": 0.0207,
+      "normalized_weight": 0.4768
     },
     {
       "uid": 2,
       "miner_name": "RothermelWind-CA",
-      "model_family": "Rothermel-Inspired Wind, Terrain & Sentinel-2 Fuel Advection",
+      "model_family": "Rothermel-FFDI Anisotropic Plume, Terrain & Sentinel-2 Fuel Advection",
       "rounds": 18,
-      "avg_brier": 0.05282,
-      "avg_log_loss": 0.18958,
-      "avg_proper_loss": 0.1411,
-      "pooled_skill_vs_climatology": 0.0001,
-      "normalized_weight": 0.1624
+      "avg_brier": 0.05225,
+      "avg_log_loss": 0.18662,
+      "avg_proper_loss": 0.13905,
+      "pooled_skill_vs_climatology": 0.0146,
+      "normalized_weight": 0.2889
     },
     {
       "uid": 4,
