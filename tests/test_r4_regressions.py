@@ -994,3 +994,127 @@ def test_p2_reference_miners_ood_stability_and_snapshot_skill_gate():
     assert (bp_sum - ph_sum) / bp_sum >= 0.010, "RothermelWind-CA must clearly clear the +1% walk-forward skill gate"
 
 
+def test_live_settlement_walk_forward_climatology_zero_lookahead_and_v3_cache(tmp_path: Path):
+    """Live pre_committed settlement must use strict zero-lookahead walk-forward climatology
+    (pt1 <= t0_dt only, never future pairs) and CI workflow must isolate the v3 state epoch."""
+    from datetime import datetime, timedelta, timezone
+    from firespread.data.firms import FireCluster, FireDetection, SatellitePass
+    from firespread.data.grid import detections_to_grids
+    from firespread.protocol import format_utc_z, generate_round_id
+    from firespread.scoring import compute_climatology_baseline, fit_climatology_rates
+    from firespread.validator import FireSpreadValidator, build_default_miners
+
+    t0 = datetime(2026, 12, 28, 6, 0, tzinfo=timezone.utc)
+    t1 = t0 + timedelta(hours=11)
+
+    dets0 = [
+        FireDetection("NOAA-20", -26.0 + 0.004 * i, 134.0 + 0.004 * i, t0, 55.0, "n", "D")
+        for i in range(5)
+    ]
+    dets1 = [
+        FireDetection("NOAA-21", -26.0 + 0.005 * i, 134.0 + 0.008 * i, t1, 65.0, "n", "N")
+        for i in range(6)
+    ]
+    cl = FireCluster(
+        cluster_id="AU-WF-1",
+        region="Northern Territory",
+        center_lat=-26.0,
+        center_lon=134.0,
+        passes=[SatellitePass(dt=t0, detections=dets0), SatellitePass(dt=t1, detections=dets1)],
+        total_detections=11,
+        max_frp=65.0,
+        spread_km=2.0,
+        latest_dt=t1,
+    )
+    g0, frp0 = detections_to_grids(dets0, -26.0, 134.0)
+    g1, _ = detections_to_grids(dets1, -26.0, 134.0)
+    elev = [[20.0] * 21 for _ in range(21)]
+    wx_h = {"temp": 35.0, "rh": 20.0, "wspd": 20.0, "wdir": 90.0, "cloud": 5.0, "precip": 0.0}
+    wx_map = {(-26.0, 134.0): {t0 + timedelta(hours=h): wx_h for h in range(-2, 26)}}
+
+    def _run_settlement(hist_pairs, tag: str):
+        val = FireSpreadValidator(miners=build_default_miners(), state_path=tmp_path / f"st_{tag}.json")
+        ch = FireChallenge(
+            round_id=generate_round_id("AU-WF-1", t0, prefix="LIVE-", horizon_hours=12.0),
+            cluster_id="AU-WF-1",
+            region="Northern Territory",
+            center_lat=-26.0,
+            center_lon=134.0,
+            t0_utc=format_utc_z(t0),
+            horizon_hours=12.0,
+            grid_size=21,
+            cell_size_km=1.0,
+            fire_grid_t0=g0,
+            frp_grid_t0=frp0,
+            elevation_grid=elev,
+            weather=WeatherContext(35.0, 20.0, 20.0, 90.0, 20.0, 0.0, 5.0),
+            active_pixel_count=5,
+            max_frp=55.0,
+            location_name="Alice Springs, NT",
+        )
+        val.receipt_store.register_challenge(ch)
+        pre_ts = format_utc_z(t0 + timedelta(minutes=10))
+        for m in val.miners:
+            fc = m.forecast(ch)
+            fc.source = "local"
+            fc.challenge_hash = ch.compute_challenge_hash()
+            fc.submitted_at_utc = pre_ts
+            fc.received_at_utc = pre_ts
+            ok, reason, _ = val.receipt_store.record_receipt(ch, fc, received_at_utc=t0 + timedelta(minutes=10))
+            assert ok, reason
+        settled = val.settle_pending_receipts(
+            clusters=[cl],
+            weather_map=wx_map,
+            all_detections=dets0 + dets1,
+            historical_pairs=hist_pairs,
+        )
+        assert len(settled) == 1 and not settled[0].voided
+        return settled[0]
+
+    # Build strongly skewed prior pairs (fire burns out completely -> empirical bin rates drop sharply)
+    empty_g1 = [[0.0] * 21 for _ in range(21)]
+    full_g1 = [[1.0] * 21 for _ in range(21)]
+    past_pairs = [
+        (t0 - timedelta(hours=36), g0, empty_g1, elev),
+        (t0 - timedelta(hours=24), g0, empty_g1, elev),
+        (t0 - timedelta(hours=12), g0, empty_g1, elev),
+        (t0, g0, empty_g1, elev),  # boundary pt1 == t0 is eligible (zero lookahead)
+    ]
+    future_pairs = [
+        (t0 + timedelta(minutes=1), g0, full_g1, elev),
+        (t0 + timedelta(hours=6), g0, full_g1, elev),
+        (t0 + timedelta(hours=11), g0, full_g1, elev),
+        (t0 + timedelta(hours=24), g0, full_g1, elev),
+    ]
+
+    s_none = _run_settlement(None, "none")
+    s_future_only = _run_settlement(future_pairs, "future_only")
+    s_past_only = _run_settlement(past_pairs, "past_only")
+    s_past_and_future = _run_settlement(past_pairs + future_pairs, "past_and_future")
+
+    # 1. Future pairs alone MUST be completely ignored -> exact match with static prior bins
+    assert abs(s_future_only.static_baseline_brier - s_none.static_baseline_brier) < 1e-12
+    # 2. Eligible past pairs (>=3 with pt1 <= t0) MUST calibrate climatology differently from static bins
+    expected_rates = fit_climatology_rates(
+        [p[1] for p in past_pairs], [p[2] for p in past_pairs], [p[3] for p in past_pairs]
+    )
+    assert not np.allclose(
+        compute_climatology_baseline(g0, elev, expected_rates),
+        compute_climatology_baseline(g0, elev, None),
+    )
+    assert abs(s_past_only.static_baseline_brier - s_none.static_baseline_brier) > 1e-4
+    # 3. Adding future pairs alongside eligible past pairs MUST NOT change a single bit (zero lookahead!)
+    assert abs(s_past_and_future.static_baseline_brier - s_past_only.static_baseline_brier) < 1e-12
+    for ms_a, ms_b in zip(s_past_and_future.miner_scores, s_past_only.miner_scores):
+        assert abs(ms_a.skill_vs_static - ms_b.skill_vs_static) < 1e-12
+
+    # 4. CI workflow uses isolated v3 state cache epoch (no fallback to pre-upgrade v2/v1 state)
+    root = Path(__file__).resolve().parent.parent
+    wf_text = (root / ".github" / "workflows" / "sync-live-fires.yml").read_text(encoding="utf-8")
+    assert "firespread-state-v3-${{ github.run_id }}" in wf_text
+    assert "firespread-state-v3-" in wf_text
+    assert "firespread-state-v2-" not in wf_text
+    assert "firespread-state-v1-" not in wf_text
+
+
+

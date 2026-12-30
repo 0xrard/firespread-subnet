@@ -270,13 +270,31 @@ class FireSpreadValidator:
         cur_block: int | None = None,
         distance_rates: tuple[tuple[float, float], ...] | None = None,
         all_detections: list[FireDetection] | None = None,
+        historical_pairs: list[
+            tuple[datetime, list[list[float]], list[list[float]], list[list[float]] | None]
+        ]
+        | None = None,
     ) -> list[RoundSettlement]:
         """Settle pre-committed live challenges once a matching T1 NASA VIIRS/MODIS overpass arrives (B-01)."""
         clusters_by_id = {c.cluster_id: c for c in clusters}
         settled_out: list[RoundSettlement] = []
         expected_uids = self.all_known_uids()
 
-        for ch, receipts, entry in self.receipt_store.get_pending_challenges_with_receipts():
+        # Walk-forward pool of completed non-void (t1_dt, g0, g1, elev) pairs strictly filtered by t1_dt <= t0_dt
+        avail_hist: list[
+            tuple[datetime, list[list[float]], list[list[float]], list[list[float]] | None]
+        ] = list(historical_pairs or [])
+
+        # Settle pending rounds in chronological T0 order so earlier completed passes inform later rounds walk-forward
+        pending_items = self.receipt_store.get_pending_challenges_with_receipts()
+
+        def _parse_utc(iso_str: str) -> datetime:
+            dt = datetime.fromisoformat(iso_str)
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+        pending_items.sort(key=lambda item: _parse_utc(item[0].t0_utc))
+
+        for ch, receipts, entry in pending_items:
             c = clusters_by_id.get(ch.cluster_id)
             if c is None and clusters:
                 # Proximity fallback so legacy pending rounds never orphan if split boxes merged
@@ -290,9 +308,7 @@ class FireSpreadValidator:
                 c = best_c
             if c is None:
                 continue
-            t0_dt = datetime.fromisoformat(ch.t0_utc)
-            if t0_dt.tzinfo is None:
-                t0_dt = t0_dt.replace(tzinfo=timezone.utc)
+            t0_dt = _parse_utc(ch.t0_utc)
 
             # Find first satellite overpass 5h..16h strictly AFTER t0
             t1_pass = None
@@ -323,6 +339,15 @@ class FireSpreadValidator:
             )
             t1_cloud, cloud_status = summarize_cloud_at_t1(wx_series, t1_pass.dt)
 
+            # Zero-lookahead walk-forward 4-bin climatology rates (strictly prior pairs with T1 <= current T0)
+            round_rates = distance_rates
+            if round_rates is None and avail_hist:
+                elig_t0 = [g0_h for pt1, g0_h, _, _ in avail_hist if pt1 <= t0_dt]
+                elig_gt = [g1_h for pt1, _, g1_h, _ in avail_hist if pt1 <= t0_dt]
+                elig_el = [el_h for pt1, _, _, el_h in avail_hist if pt1 <= t0_dt]
+                if len(elig_t0) >= 3:
+                    round_rates = fit_climatology_rates(elig_t0, elig_gt, elig_el)
+
             settlement, self.ema_scores = settle_round(
                 challenge=ch,
                 forecasts=valid_fcs,
@@ -333,7 +358,7 @@ class FireSpreadValidator:
                 cloud_data_status=cloud_status,
                 commit_block=entry.get("commit_block"),
                 settle_block=cur_block,
-                distance_rates=distance_rates,
+                distance_rates=round_rates,
                 pooled_stats=self.pooled_stats,
                 miner_round_counts=self.miner_round_counts,
                 expected_uids=expected_uids,
@@ -348,6 +373,13 @@ class FireSpreadValidator:
                 [fc.uid for fc in valid_fcs],
                 {"t1_utc": format_utc_z(t1_pass.dt), "voided": settlement.voided},
             )
+            if not settlement.voided:
+                t1_dt_utc = t1_pass.dt if t1_pass.dt.tzinfo is not None else t1_pass.dt.replace(tzinfo=timezone.utc)
+                if not any(
+                    pt1 == t1_dt_utc and g0_h == ch.fire_grid_t0 and g1_h == g1
+                    for pt1, g0_h, g1_h, _ in avail_hist
+                ):
+                    avail_hist.append((t1_dt_utc, ch.fire_grid_t0, g1, ch.elevation_grid or None))
             settled_out.append(settlement)
 
         if settled_out:
@@ -417,51 +449,20 @@ class FireSpreadValidator:
             else ""
         )
 
-        # 1A. First settle any pending LIVE rounds whose pre-outcome receipts were stored before T1 (B-01!)
-        verified_rounds: list[RoundSettlement] = self.settle_pending_receipts(
-            clusters=clusters,
-            weather_map=weather_map,
-            cur_block=cur_block,
-            all_detections=detections,
-        )
-
-        per_miner_brier: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
-        per_miner_skill: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
-        bootstrap_skill: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
-        static_briers: list[float] = []
-        past_challenges: list[tuple[datetime, FireChallenge]] = []
-        past_truths: list[list[list[float]]] = []
-        past_t0s: list[list[list[float]]] = []
-        past_elevs: list[list[list[float]] | None] = []
-
-        for sr in verified_rounds:
-            if not sr.voided:
-                static_briers.append(sr.static_baseline_brier)
-                for ms in sr.miner_scores:
-                    if ms.source == "missing":
-                        continue
-                    per_miner_brier.setdefault(ms.uid, []).append(ms.brier_score)
-                    per_miner_skill.setdefault(ms.uid, []).append(ms.skill_vs_static)
-
-        # 1B. Walk-forward 7-day history reconstruction (zero-lookahead) + cold-start bootstrap.
-        # - Always rehydrates completed non-occluded (p0 -> p1) pairs into `past_challenges` so EmberML
-        #   and empirical climatology retain a balanced day+night 7d window across stateless cron runs
-        #   (strictly filtered by T1 <= T0 and T1 <= now_utc before every fit — zero lookahead).
-        # - Emits diagnostic `historical_bootstrap` settlements (reward_enabled=False, weight=0.0) ONLY
-        #   during cold-start (< 4 live pre_committed rounds) and NEVER duplicates any LIVE-* or HIST-*
-        #   event for the same (cluster_id, t0_utc). NEVER queries remote HTTP endpoints (B-01 #1).
-        ml_miners = [m for m in self.miners if isinstance(m, CalibratedSpatioMLMiner)]
-        live_rounds_completed = max(self.miner_round_counts.values(), default=0)
-        emit_bootstrap = bool(allow_historical_bootstrap and live_rounds_completed < 4)
+        # 1. Reconstruct 7-day completed satellite transitions FIRST (read-only) so both live pending
+        #    settlement (1A) and ML/bootstrap rehydration (1B) share the exact same walk-forward 4-bin
+        #    climatology calibration (strictly filtered T1 <= T0, zero lookahead).
+        live_rounds_before = max(self.miner_round_counts.values(), default=0)
+        may_emit_bootstrap = bool(allow_historical_bootstrap and live_rounds_before < 4)
 
         raw_pairs: list[
-            tuple[datetime, FireCluster, FireChallenge, list[list[float]], str, dict[str, list[float]], float, str, bool]
+            tuple[datetime, FireCluster, FireChallenge, list[list[float]], str, dict[str, list[float]], float, str]
         ] = []
         for c in top_clusters:
             wx_series = weather_map.get((round(c.center_lat, 3), round(c.center_lon, 3)), {})
             loc_name = location_map[c.cluster_id]
             cluster_pairs: list[
-                tuple[datetime, FireCluster, FireChallenge, list[list[float]], str, dict[str, list[float]], float, str, bool]
+                tuple[datetime, FireCluster, FireChallenge, list[list[float]], str, dict[str, list[float]], float, str]
             ] = []
             for i in range(len(c.passes) - 1):
                 p0 = c.passes[i]
@@ -478,12 +479,12 @@ class FireSpreadValidator:
 
                 hist_key = f"HIST-{c.cluster_id}-{p0.dt.strftime('%Y%m%d%H%M')}"
                 t0_iso = format_utc_z(p0.dt)
-                already_recorded = self.receipt_store.is_settled(hist_key) or self.receipt_store.has_cluster_t0_round(
+                already_pre = self.receipt_store.is_settled(hist_key) or self.receipt_store.has_cluster_t0_round(
                     c.cluster_id, t0_iso
                 )
                 t1_cloud, cloud_status = summarize_cloud_at_t1(wx_series, p1.dt)
-                # Skip cloud-occluded pairs when we aren't emitting a bootstrap void record
-                if (not emit_bootstrap or already_recorded) and (
+                # Skip cloud-occluded pairs when we won't emit a bootstrap void record
+                if (not may_emit_bootstrap or already_pre) and (
                     cloud_status == "unknown" or t1_cloud > CLOUD_VOID_THRESHOLD_PCT
                 ):
                     continue
@@ -516,7 +517,7 @@ class FireSpreadValidator:
                     validator_hotkey=val_hk,
                 )
                 cluster_pairs.append(
-                    (p0.dt, c, ch, g1, format_utc_z(p1.dt), t0_anchors, t1_cloud, cloud_status, already_recorded)
+                    (p0.dt, c, ch, g1, format_utc_z(p1.dt), t0_anchors, t1_cloud, cloud_status)
                 )
             # Keep the 4 most recent day+night pairs per cluster so ML sees recent diurnal balance
             raw_pairs.extend(cluster_pairs[-4:])
@@ -524,17 +525,73 @@ class FireSpreadValidator:
         raw_pairs.sort(key=lambda item: item[0])
         history_cap = max(max_verified_rounds, 24)
         selected_pairs = raw_pairs[-history_cap:]
-        for _, _, ch, _, _, _, _, _, _ in selected_pairs:
+        climatology_history: list[
+            tuple[datetime, list[list[float]], list[list[float]], list[list[float]] | None]
+        ] = []
+        for _, _, ch, g1, t1_iso, _, t1_cloud, cloud_status in selected_pairs:
             ch.elevation_grid = fetch_elevation_grid(ch.center_lat, ch.center_lon, fire_grid_t0=ch.fire_grid_t0)
             ch.fuel_grid = fetch_fuel_grid(ch.center_lat, ch.center_lon)
+            if cloud_status != "unknown" and t1_cloud <= CLOUD_VOID_THRESHOLD_PCT:
+                has_change = any(
+                    ch.fire_grid_t0[y][x] != g1[y][x]
+                    for y in range(GRID_SIZE)
+                    for x in range(GRID_SIZE)
+                )
+                if has_change:
+                    t1_dt_h = datetime.fromisoformat(t1_iso)
+                    if t1_dt_h.tzinfo is None:
+                        t1_dt_h = t1_dt_h.replace(tzinfo=timezone.utc)
+                    climatology_history.append((t1_dt_h, ch.fire_grid_t0, g1, ch.elevation_grid or None))
+
+        # 1A. Settle any pending LIVE rounds whose pre-outcome receipts were stored before T1 (B-01!)
+        #     using strict zero-lookahead walk-forward 4-bin climatology rates (`T1 <= current T0`).
+        verified_rounds: list[RoundSettlement] = self.settle_pending_receipts(
+            clusters=clusters,
+            weather_map=weather_map,
+            cur_block=cur_block,
+            all_detections=detections,
+            historical_pairs=climatology_history,
+        )
+
+        per_miner_brier: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
+        per_miner_skill: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
+        bootstrap_skill: dict[int, list[float]] = {u: [] for u in self.all_known_uids()}
+        static_briers: list[float] = []
+        past_challenges: list[tuple[datetime, FireChallenge]] = []
+        past_truths: list[list[list[float]]] = []
+        past_t0s: list[list[list[float]]] = []
+        past_elevs: list[list[list[float]] | None] = []
+
+        for sr in verified_rounds:
+            if not sr.voided:
+                static_briers.append(sr.static_baseline_brier)
+                for ms in sr.miner_scores:
+                    if ms.source == "missing":
+                        continue
+                    per_miner_brier.setdefault(ms.uid, []).append(ms.brier_score)
+                    per_miner_skill.setdefault(ms.uid, []).append(ms.skill_vs_static)
+
+        # 1B. Walk-forward 7-day history rehydration (zero-lookahead) + cold-start bootstrap.
+        # - Always rehydrates completed non-occluded (p0 -> p1) pairs into `past_challenges` so EmberML
+        #   and empirical climatology retain a balanced day+night 7d window across stateless cron runs
+        #   (strictly filtered by T1 <= T0 and T1 <= now_utc before every fit — zero lookahead).
+        # - Emits diagnostic `historical_bootstrap` settlements (reward_enabled=False, weight=0.0) ONLY
+        #   during cold-start (< 4 live pre_committed rounds) and NEVER duplicates any LIVE-* or HIST-*
+        #   event for the same (cluster_id, t0_utc). NEVER queries remote HTTP endpoints (B-01 #1).
+        ml_miners = [m for m in self.miners if isinstance(m, CalibratedSpatioMLMiner)]
+        live_rounds_completed = max(self.miner_round_counts.values(), default=0)
+        emit_bootstrap = bool(allow_historical_bootstrap and live_rounds_completed < 4)
 
         expected_uids = self.all_known_uids()
         expected_meta = self._expected_miner_meta()
         emitted_boot = 0
-        for _, _, ch, gt_grid, t1_iso, t0_anchors, t1_cloud, cloud_status, already_recorded in selected_pairs:
+        for _, c, ch, gt_grid, t1_iso, t0_anchors, t1_cloud, cloud_status in selected_pairs:
             t1_dt = datetime.fromisoformat(t1_iso)
             if t1_dt.tzinfo is None:
                 t1_dt = t1_dt.replace(tzinfo=timezone.utc)
+            already_recorded = self.receipt_store.is_settled(ch.round_id) or self.receipt_store.has_cluster_t0_round(
+                c.cluster_id, ch.t0_utc
+            )
 
             if emit_bootstrap and not already_recorded and emitted_boot < max_verified_rounds:
                 # Strict zero-lookahead: only include prior pairs whose T1 <= current T0

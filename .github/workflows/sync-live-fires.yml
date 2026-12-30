@@ -37,10 +37,9 @@ jobs:
           path: |
             data/cache
             data/validator_state.json
-          key: firespread-state-v2-${{ github.run_id }}
+          key: firespread-state-v3-${{ github.run_id }}
           restore-keys: |
-            firespread-state-v2-
-            firespread-cache-v1-
+            firespread-state-v3-
 
       - name: Run live Australia NASA FIRMS cycle & verify Supabase sync
         env:
