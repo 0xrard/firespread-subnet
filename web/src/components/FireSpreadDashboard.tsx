@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import FireMap, { googleMapsSatelliteUrl } from "./FireMap";
 import { degToCompass, loadFireSpreadData } from "@/lib/data";
-import type { FireSpreadSnapshot, LiveForecast, VerifiedRound } from "@/lib/types";
+import type { FireSpreadSnapshot, LiveForecast, MinerLeaderboardRow, VerifiedRound } from "@/lib/types";
 
 function riskHeadline(level: LiveForecast["risk_level"]): {
   title: string;
@@ -52,7 +52,8 @@ function riskHeadline(level: LiveForecast["risk_level"]): {
 
 function modelPlainCaption(
   selectedUid: number | "consensus",
-  live: LiveForecast | null
+  live: LiveForecast | null,
+  leaderboard?: MinerLeaderboardRow[]
 ): string {
   if (selectedUid === "consensus" || !live) {
     return "Combined forecast from the top verified AI models (lazy & gaming models are automatically removed).";
@@ -60,10 +61,15 @@ function modelPlainCaption(
   const mf = live.miner_forecasts.find((m) => m.uid === selectedUid);
   if (!mf) return "";
   const lower = mf.miner_name.toLowerCase();
+  const lbRow = leaderboard?.find((r) => r.uid === mf.uid);
+  const roundsScored = Number(lbRow?.rounds_scored ?? 0);
+  const inProbation = lbRow !== undefined && roundsScored < 4;
   const wtLabel =
     mf.weight === 0
-      ? lower.includes("lazy")
+      ? lower.includes("lazy") && !inProbation
         ? "0% weight — auto-eliminated"
+        : inProbation
+        ? `0% weight — probation (${roundsScored}/4 passes)`
         : "0% weight — below +1% pooled gate"
       : `${Math.round(mf.weight * 100)}% weight`;
   if (lower.includes("lazy")) {
@@ -813,7 +819,7 @@ export default function FireSpreadDashboard() {
                     })}
                   </div>
                   <p className="mt-2 text-xs leading-relaxed text-zinc-400">
-                    {modelPlainCaption(selectedMinerUid, selectedLive)}
+                    {modelPlainCaption(selectedMinerUid, selectedLive, snapshot.miner_leaderboard)}
                   </p>
                 </div>
               )}
@@ -1151,9 +1157,11 @@ export default function FireSpreadDashboard() {
                       : b.avg_skill_vs_static - a.avg_skill_vs_static
                   )
                   .map((m, idx) => {
+                  const roundsScored = Number(m.rounds_scored ?? 0);
                   const zeroWeight = m.normalized_weight <= 0.0001;
-                  const hardEliminated = zeroWeight && m.avg_skill_vs_static <= -0.25;
-                  const inProbation = zeroWeight && !hardEliminated && m.rounds_scored > 0 && m.rounds_scored < 4;
+                  const awaitingFirstPass = zeroWeight && roundsScored === 0;
+                  const hardEliminated = zeroWeight && roundsScored > 0 && m.avg_skill_vs_static <= -0.25;
+                  const inProbation = zeroWeight && !hardEliminated && roundsScored < 4;
                   const belowGate = zeroWeight && !hardEliminated && !inProbation;
                   const weightPct = Math.min(100, m.normalized_weight * 100);
                   return (
@@ -1174,8 +1182,11 @@ export default function FireSpreadDashboard() {
                               </span>
                             )}
                             {inProbation && (
-                              <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
-                                Probation ({m.rounds_scored}/4)
+                              <span
+                                className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300"
+                                title="New/reset miners complete 4 verified 6–12h NASA passes before emission weight activates"
+                              >
+                                Probation ({roundsScored}/4)
                               </span>
                             )}
                             {belowGate && (
@@ -1204,15 +1215,18 @@ export default function FireSpreadDashboard() {
                           </div>
                           <div
                             className={`font-mono text-xs font-medium ${
-                              m.avg_skill_vs_static > 0
+                              awaitingFirstPass
+                                ? "text-zinc-400"
+                                : m.avg_skill_vs_static > 0
                                 ? "text-emerald-300"
                                 : hardEliminated
                                 ? "text-red-400"
                                 : "text-amber-300"
                             }`}
                           >
-                            {m.avg_skill_vs_static >= 0 ? "+" : ""}
-                            {(m.avg_skill_vs_static * 100).toFixed(1)}% vs static
+                            {awaitingFirstPass
+                              ? "Awaiting 1st pass"
+                              : `${m.avg_skill_vs_static >= 0 ? "+" : ""}${(m.avg_skill_vs_static * 100).toFixed(1)}% vs static`}
                           </div>
                         </div>
                       </div>

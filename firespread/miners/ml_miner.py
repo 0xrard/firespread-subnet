@@ -226,7 +226,8 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         for ch, gt in zip(challenges, ground_truths):
             X_rich = extract_enriched_features(ch)
             roi = (
-                compute_roi_mask(ch.fire_grid_t0) & compute_land_mask(ch.fire_grid_t0, ch.elevation_grid)
+                compute_roi_mask(ch.fire_grid_t0)
+                & compute_land_mask(elevation_grid=ch.elevation_grid, fire_grid_t0=ch.fire_grid_t0)
             ).reshape(-1)
             cnt = int(np.sum(roi))
             if cnt == 0:

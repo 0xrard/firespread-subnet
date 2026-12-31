@@ -190,3 +190,41 @@ def test_coastline_ocean_mask_blocks_water_spread():
                     assert fc.prob_grid[y][x] == 0.0
         # Land cell adjacent to fire still has positive probability
         assert fc.prob_grid[10][11] > 0.0
+
+
+def test_missing_elevation_and_frp_grids_do_not_crash_ml_miner():
+    from firespread.data.grid import compute_land_mask, extract_cell_features
+
+    ch, g1 = _make_synthetic_challenge_and_truth(seed=66)
+    ch.elevation_grid = []
+    ch.frp_grid_t0 = []
+
+    X = extract_cell_features(ch)
+    assert X.shape == (ch.grid_size * ch.grid_size, 12)
+    assert np.all(np.isfinite(X))
+
+    mask_empty = compute_land_mask(ch.elevation_grid, ch.fire_grid_t0)
+    assert mask_empty.shape == (ch.grid_size, ch.grid_size)
+    assert bool(np.all(mask_empty))
+
+    # Flat all-zero synthetic DEM must also return all-True (and never treat fire_grid_t0 as elev)
+    zero_elev = [[0.0] * ch.grid_size for _ in range(ch.grid_size)]
+    mask_zero = compute_land_mask(zero_elev, ch.fire_grid_t0)
+    assert bool(np.all(mask_zero))
+
+    miner = CalibratedSpatioMLMiner(1, "hk_ml")
+    fc = miner.forecast(ch)
+    assert len(fc.prob_grid) == ch.grid_size
+    assert all(0.0 <= v <= 1.0 for row in fc.prob_grid for v in row)
+
+    # fit_from_history works cleanly with empty or all-zero elevation grids
+    challenges, truths = [], []
+    for s in range(70, 75):
+        c_i, g1_i = _make_synthetic_challenge_and_truth(seed=s)
+        c_i.elevation_grid = [] if s % 2 == 0 else [[0.0] * c_i.grid_size for _ in range(c_i.grid_size)]
+        challenges.append(c_i)
+        truths.append(g1_i)
+    assert miner.fit_from_history(challenges, truths) is True
+    fc_fitted = miner.forecast(ch)
+    assert len(fc_fitted.prob_grid) == ch.grid_size
+

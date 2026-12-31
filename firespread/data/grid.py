@@ -99,17 +99,22 @@ def compute_roi_mask(
 
 
 def compute_land_mask(
-    elevation_grid: list[list[float]],
+    elevation_grid: list[list[float]] | None,
     fire_grid_t0: list[list[float]],
 ) -> np.ndarray:
     """Boolean mask of physically burnable land cells (blocks ocean/water where DEM == 0 m).
 
-    If `elevation_grid` is all <= 0.0 (e.g. synthetic flat test fixtures with no DEM data),
-    returns all-True so unit tests remain unaffected.
+    If `elevation_grid` is missing, malformed, or all <= 0.0 (e.g. synthetic flat test fixtures
+    with no DEM data), returns all-True so unit tests and fallback paths remain unaffected.
     """
-    elev = np.asarray(elevation_grid, dtype=np.float64)
     g0 = np.asarray(fire_grid_t0, dtype=np.float64)
-    if elev.size == 0 or float(np.max(elev)) <= 0.0:
+    if not elevation_grid:
+        return np.ones_like(g0, dtype=bool)
+    try:
+        elev = np.asarray(elevation_grid, dtype=np.float64)
+    except Exception:
+        return np.ones_like(g0, dtype=bool)
+    if elev.shape != g0.shape or not np.all(np.isfinite(elev)) or float(np.max(elev)) <= 0.0:
         return np.ones_like(g0, dtype=bool)
     return (elev > 0.0) | (g0 > 0.0)
 
@@ -124,8 +129,16 @@ def extract_cell_features(challenge: FireChallenge) -> np.ndarray:
     """Build a (grid_size * grid_size, 12) feature matrix for a FireChallenge."""
     n = challenge.grid_size
     g0 = challenge.fire_grid_t0
-    frp0 = challenge.frp_grid_t0
-    elev = challenge.elevation_grid
+    raw_frp = challenge.frp_grid_t0
+    if raw_frp and len(raw_frp) == n and all(len(row) == n for row in raw_frp):
+        frp0 = raw_frp
+    else:
+        frp0 = [[float(g0[y][x]) * 40.0 for x in range(n)] for y in range(n)]
+    raw_elev = challenge.elevation_grid
+    if raw_elev and len(raw_elev) == n and all(len(row) == n for row in raw_elev):
+        elev = raw_elev
+    else:
+        elev = [[100.0] * n for _ in range(n)]
     wx = challenge.weather
 
     fire_cells = [
