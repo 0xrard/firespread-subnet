@@ -188,6 +188,12 @@ class ValidatorReceiptStore:
             if isinstance(now_utc, str)
             else (now_utc.astimezone(timezone.utc) if isinstance(now_utc, datetime) else datetime.now(timezone.utc))
         )
+        ch_d = entry.get("challenge")
+        if isinstance(ch_d, dict):
+            try:
+                return now_dt > self.deadline_for_challenge(self._reconstruct_challenge(ch_d))
+            except Exception:
+                pass
         dl_iso = entry.get("deadline_utc")
         if dl_iso:
             try:

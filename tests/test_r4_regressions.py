@@ -1166,29 +1166,29 @@ def test_commit_window_sealing_and_minimum_t1_lead_time(tmp_path: Path):
     store = ValidatorReceiptStore(state_path=tmp_path / "state.json")
     store.register_challenge(ch)
 
-    # 1. Late commit > 6.5h after T0 is rejected at ingestion even though explicit deadline was 11.5h
+    # 1. Late commit > 9.0h after T0 is rejected at ingestion even though explicit deadline was 11.5h
     fc_late = _fc(2, ch.fire_grid_t0)
     fc_late.round_id = ch.round_id
     fc_late.commitment_hash = fc_late.compute_commitment_hash()
     fc_late.challenge_hash = ch.compute_challenge_hash()
-    fc_late.submitted_at_utc = format_utc_z(t0 + timedelta(hours=7))
+    fc_late.submitted_at_utc = format_utc_z(t0 + timedelta(hours=9, minutes=30))
     fc_late.received_at_utc = fc_late.submitted_at_utc
-    ok_late, reason_late, _ = store.record_receipt(ch, fc_late, received_at_utc=t0 + timedelta(hours=7))
+    ok_late, reason_late, _ = store.record_receipt(ch, fc_late, received_at_utc=t0 + timedelta(hours=9, minutes=30))
     assert ok_late is False and "late_after_deadline" in reason_late
 
-    # 2. Receipt accepted at T0 + 4.5h passes ingestion (<= 6.5h), then rejected at settlement if T1 is only 1h later
+    # 2. Receipt accepted at T0 + 7.0h passes ingestion (<= 9.0h), then rejected at settlement if T1 is only 1h later
     fc_edge = _fc(3, ch.fire_grid_t0)
     fc_edge.round_id = ch.round_id
     fc_edge.commitment_hash = fc_edge.compute_commitment_hash()
     fc_edge.challenge_hash = ch.compute_challenge_hash()
-    fc_edge.submitted_at_utc = format_utc_z(t0 + timedelta(hours=4, minutes=30))
+    fc_edge.submitted_at_utc = format_utc_z(t0 + timedelta(hours=7))
     fc_edge.received_at_utc = fc_edge.submitted_at_utc
-    ok_edge, reason_edge, rec_edge = store.record_receipt(ch, fc_edge, received_at_utc=t0 + timedelta(hours=4, minutes=30))
+    ok_edge, reason_edge, rec_edge = store.record_receipt(ch, fc_edge, received_at_utc=t0 + timedelta(hours=7))
     assert ok_edge is True and rec_edge is not None, reason_edge
-    # Settlement with T1 at T0 + 5.5h -> only 1h lead time (< 2h MIN_COMMIT_LEAD_TIME_S) -> dropped!
-    assert store.receipts_to_forecasts([rec_edge], t1_utc=t0 + timedelta(hours=5, minutes=30), challenge=ch) == []
-    # Settlement with T1 at T0 + 10h -> 5.5h lead time (>= 2h) -> accepted!
-    assert len(store.receipts_to_forecasts([rec_edge], t1_utc=t0 + timedelta(hours=10), challenge=ch)) == 1
+    # Settlement with T1 at T0 + 8.0h -> only 1h lead time (< 2h MIN_COMMIT_LEAD_TIME_S) -> dropped!
+    assert store.receipts_to_forecasts([rec_edge], t1_utc=t0 + timedelta(hours=8), challenge=ch) == []
+    # Settlement with T1 at T0 + 11.0h -> 4h lead time (>= 2h) -> accepted!
+    assert len(store.receipts_to_forecasts([rec_edge], t1_utc=t0 + timedelta(hours=11), challenge=ch)) == 1
 
     # 3. Sealing the round permanently blocks any further commits from other UIDs on later cron runs
     assert store.seal_challenge(ch.round_id, sealed_at_utc=t0 + timedelta(hours=4, minutes=31)) is True

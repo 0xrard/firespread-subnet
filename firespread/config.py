@@ -162,7 +162,7 @@ MAX_WEATHER_BYTES = 5 * 1024 * 1024 # 5 MB safety cap for Open-Meteo JSON respon
 MAX_STRING_LEN = 128                # Max length for miner_name / model_family / round_id / region
 COMMIT_DEADLINE_MARGIN_S = 1800.0        # Minimum safety margin before T0 + horizon (30 min)
 MIN_COMMIT_LEAD_TIME_S = 2.0 * 3600.0    # Receipt must arrive >= 2h strictly before actual T1 overpass
-COMMIT_MAX_DELAY_AFTER_T0_S = 6.5 * 3600.0  # Reject late commitments > 6.5h after T0 (blocks mid-window peeking)
+COMMIT_MAX_DELAY_AFTER_T0_S = 9.0 * 3600.0  # Reject late commitments > 9.0h after T0 (tolerates FIRMS + CI cron jitter)
 
 # Pooled reward (official E[gated] horizon), EMA reputation, anti-banking & robust consensus (A2 + A5)
 EMA_ALPHA = 0.25
