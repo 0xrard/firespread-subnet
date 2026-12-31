@@ -54,7 +54,9 @@ export function shortPlaceLabel(item: LiveForecast | VerifiedRound): string {
 }
 
 function formatMapUpdatedAgo(iso: string): string {
-  const diffMin = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return "Updated recently";
+  const diffMin = Math.max(1, Math.round((Date.now() - ts) / 60000));
   if (diffMin < 60) return `Updated ${diffMin} minutes ago`;
   const hrs = Math.round(diffMin / 60);
   if (hrs === 1) return "Updated 1 hour ago";
@@ -624,9 +626,12 @@ export default function FireMap({
 
     if (styleReadyRef.current) {
       apply();
-    } else {
-      map.once("load", apply);
+      return;
     }
+    map.once("load", apply);
+    return () => {
+      map.off("load", apply);
+    };
   }, [layersData, mapMode, visualStyle, auditReveal]);
 
   // Smooth flyTo ONLY after user explicitly selects a fire (keeps initial load at All Australia overview)

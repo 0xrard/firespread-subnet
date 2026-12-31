@@ -788,19 +788,22 @@ class FireSpreadValidator:
                 accepted_fcs.extend(
                     self.receipt_store.receipts_to_forecasts(existing_receipts, challenge=ch_live)
                 )
-                # Only query & record receipts for miners not yet committed to this open round
-                new_fcs = self._collect_forecasts(ch_live, allow_remote=True, allow_local=True)
-                for fc in new_fcs:
-                    if int(fc.uid) in existing_uids:
-                        continue
-                    ok_rec, _, _ = self.receipt_store.record_receipt(
-                        challenge=ch_live,
-                        forecast=fc,
-                        received_at_utc=fc.received_at_utc or now_utc,
-                        commit_block=cur_block,
-                    )
-                    if ok_rec:
-                        accepted_fcs.append(fc)
+                # Only query additional miners if the commit window has not yet been closed/sealed
+                if not self.receipt_store.is_commit_window_closed(ch_live.round_id, now_utc=now_utc):
+                    new_fcs = self._collect_forecasts(ch_live, allow_remote=True, allow_local=True)
+                    for fc in new_fcs:
+                        if int(fc.uid) in existing_uids:
+                            continue
+                        ok_rec, _, _ = self.receipt_store.record_receipt(
+                            challenge=ch_live,
+                            forecast=fc,
+                            received_at_utc=fc.received_at_utc or now_utc,
+                            commit_block=cur_block,
+                        )
+                        if ok_rec:
+                            accepted_fcs.append(fc)
+                    if accepted_fcs:
+                        self.receipt_store.seal_challenge(ch_live.round_id, sealed_at_utc=now_utc)
             else:
                 ch_live = FireChallenge(
                     round_id=live_rid,
@@ -837,6 +840,9 @@ class FireSpreadValidator:
                         )
                         if ok_rec:
                             accepted_fcs.append(fc)
+                    if accepted_fcs:
+                        # Seal commit window after synchronous fan-out so late cross-run copies/retries are rejected
+                        self.receipt_store.seal_challenge(ch_live.round_id, sealed_at_utc=now_utc)
 
             consensus = build_consensus_grid(
                 accepted_fcs,
@@ -859,6 +865,11 @@ class FireSpreadValidator:
             # B-13: Real weighted pairwise agreement across accepted weighted miners (None if <2)
             agreement_pct = compute_miner_agreement(accepted_fcs, norm_weights, consensus)
 
+            # Seal individual miner prob_grids publicly while the global commit window is open
+            # (prevents cross-validator and cross-run forecast copying / griefing attacks)
+            commit_deadline_dt = self.receipt_store.deadline_for_challenge(ch_live)
+            grids_sealed = now_utc <= commit_deadline_dt
+
             live_forecasts.append(
                 {
                     "round_id": ch_live.round_id,
@@ -872,6 +883,7 @@ class FireSpreadValidator:
                     "hotspot_lon": round(peak_det.lon, 5),
                     "t0_anchors": t0_anchors,
                     "t0_utc": format_utc_z(last_pass.dt),
+                    "commit_deadline_utc": format_utc_z(commit_deadline_dt),
                     "next_pass_eta_utc": format_utc_z(last_pass.dt + timedelta(hours=6)),
                     "next_pass_eta_estimated": True,
                     "horizon_hours": 12.0,
@@ -894,7 +906,8 @@ class FireSpreadValidator:
                             "source": fc.source,
                             "weight": round(norm_weights.get(fc.uid, 0.0), 4),
                             "commitment_hash": fc.commitment_hash,
-                            "prob_grid": fc.prob_grid,
+                            "prob_grid": None if grids_sealed else fc.prob_grid,
+                            "prob_grid_sealed": grids_sealed,
                         }
                         for fc in accepted_fcs
                     ],

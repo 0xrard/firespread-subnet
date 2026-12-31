@@ -18,7 +18,8 @@ export interface MinerForecastItem {
   model_family: string;
   weight: number;
   commitment_hash: string;
-  prob_grid: number[][];
+  prob_grid: number[][] | null;
+  prob_grid_sealed?: boolean;
 }
 
 export interface WeatherOutlookStep {
@@ -64,6 +65,7 @@ export interface LiveForecast {
   hotspot_lon?: number;
   t0_anchors?: Record<string, [number, number]>;
   t0_utc: string;
+  commit_deadline_utc?: string;
   next_pass_eta_utc: string;
   horizon_hours: number;
   active_pixel_count: number;

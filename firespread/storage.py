@@ -308,3 +308,97 @@ class FireSpreadStorage:
             "errors": errors,
         }
 
+    def _service_headers(self, prefer_upsert: bool = False) -> dict[str, str]:
+        headers = {
+            "apikey": self.supabase_key,
+            "Content-Type": "application/json",
+        }
+        if prefer_upsert:
+            headers["Prefer"] = "resolution=merge-duplicates"
+        if not self.supabase_key.startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {self.supabase_key}"
+        return headers
+
+    def restore_validator_state(
+        self,
+        state_path: Path | str,
+        epoch: str = "v3",
+        overwrite_existing: bool = False,
+    ) -> dict[str, Any]:
+        """Restore `validator_state.json` from private Supabase `validator_state` table on cache miss.
+
+        Never overwrites an existing local state file unless `overwrite_existing=True`, and fails
+        softly if the private table has not yet been created in Supabase.
+        """
+        target = Path(state_path)
+        if target.exists() and not overwrite_existing:
+            return {"restored": False, "reason": "local_state_exists", "epoch": epoch}
+        if not self.supabase_url or not self.supabase_key:
+            return {"restored": False, "reason": "supabase_not_configured", "epoch": epoch}
+        if not _SAFE_CLUSTER_ID_RE.match(str(epoch)):
+            return {"restored": False, "reason": "invalid_epoch", "epoch": epoch}
+
+        try:
+            with httpx.Client(timeout=15.0, headers=self._service_headers()) as client:
+                r = client.get(
+                    f"{self.supabase_url}/rest/v1/validator_state",
+                    params={"epoch": f"eq.{epoch}", "select": "state,updated_at"},
+                )
+            if r.status_code == 404 or "PGRST205" in r.text:
+                return {"restored": False, "reason": "table_not_created_run_schema_sql", "epoch": epoch}
+            if not r.is_success:
+                return {"restored": False, "reason": f"http_{r.status_code}", "epoch": epoch}
+            rows = r.json()
+            if not isinstance(rows, list) or not rows:
+                return {"restored": False, "reason": "no_remote_backup_for_epoch", "epoch": epoch}
+            state_obj = rows[0].get("state")
+            if not isinstance(state_obj, dict):
+                return {"restored": False, "reason": "invalid_remote_state_payload", "epoch": epoch}
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(target.suffix + ".tmp")
+            tmp.write_text(json.dumps(state_obj, indent=2, allow_nan=False), encoding="utf-8")
+            os.replace(tmp, target)
+            return {
+                "restored": True,
+                "epoch": epoch,
+                "updated_at": rows[0].get("updated_at"),
+            }
+        except Exception as exc:
+            return {"restored": False, "reason": f"{type(exc).__name__}: {str(exc)[:140]}", "epoch": epoch}
+
+    def backup_validator_state(
+        self,
+        state_path: Path | str,
+        epoch: str = "v3",
+        updated_at_utc: str | None = None,
+    ) -> dict[str, Any]:
+        """Back up local `validator_state.json` to private Supabase `validator_state` table (service_role only).
+
+        Degrades gracefully if the table has not been provisioned yet so CI sync never breaks.
+        """
+        src = Path(state_path)
+        if not src.exists():
+            return {"backed_up": False, "reason": "local_state_missing", "epoch": epoch}
+        if not self.supabase_url or not self.supabase_key:
+            return {"backed_up": False, "reason": "supabase_not_configured", "epoch": epoch}
+        if not _SAFE_CLUSTER_ID_RE.match(str(epoch)):
+            return {"backed_up": False, "reason": "invalid_epoch", "epoch": epoch}
+
+        try:
+            state_obj = json.loads(src.read_text(encoding="utf-8"))
+            if not isinstance(state_obj, dict):
+                return {"backed_up": False, "reason": "invalid_local_state_json", "epoch": epoch}
+            row: dict[str, Any] = {"epoch": epoch, "state": state_obj}
+            if updated_at_utc:
+                row["updated_at"] = updated_at_utc
+            with httpx.Client(timeout=15.0, headers=self._service_headers(prefer_upsert=True)) as client:
+                r = client.post(f"{self.supabase_url}/rest/v1/validator_state", json=[row])
+            if r.status_code == 404 or "PGRST205" in r.text:
+                return {"backed_up": False, "reason": "table_not_created_run_schema_sql", "epoch": epoch}
+            if not r.is_success:
+                return {"backed_up": False, "reason": f"http_{r.status_code}: {r.text[:140]}", "epoch": epoch}
+            return {"backed_up": True, "status": r.status_code, "epoch": epoch}
+        except Exception as exc:
+            return {"backed_up": False, "reason": f"{type(exc).__name__}: {str(exc)[:140]}", "epoch": epoch}
+
+

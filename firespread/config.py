@@ -160,17 +160,20 @@ MAX_PAYLOAD_BYTES = 256 * 1024      # 256 KB cap for miner requests and response
 MAX_FIRMS_BYTES = 25 * 1024 * 1024  # 25 MB safety cap for NASA FIRMS CSV download
 MAX_WEATHER_BYTES = 5 * 1024 * 1024 # 5 MB safety cap for Open-Meteo JSON response
 MAX_STRING_LEN = 128                # Max length for miner_name / model_family / round_id / region
-COMMIT_DEADLINE_MARGIN_S = 1800.0   # Forecast receipt must arrive >= 30 min before T0 + horizon
+COMMIT_DEADLINE_MARGIN_S = 1800.0        # Minimum safety margin before T0 + horizon (30 min)
+MIN_COMMIT_LEAD_TIME_S = 2.0 * 3600.0    # Receipt must arrive >= 2h strictly before actual T1 overpass
+COMMIT_MAX_DELAY_AFTER_T0_S = 6.5 * 3600.0  # Reject late commitments > 6.5h after T0 (blocks mid-window peeking)
 
 # Pooled reward (official E[gated] horizon), EMA reputation, anti-banking & robust consensus (A2 + A5)
 EMA_ALPHA = 0.25
-EMA_ABSENT_DECAY = 0.90             # Decay EMA by 10% per missed non-void round
-EMA_POOLED_DECAY = 1.0              # Exact undiscounted linear pooling (official strictly proper E[gated] horizon)
-EMA_COLLAPSE_SKILL_WARN = -0.15     # Round skill below this triggers rapid EMA collapse decay
-EMA_COLLAPSE_SKILL_CUT = -0.30      # Round skill below this immediately zeroes EMA (stops uniform banking)
-EMA_COLLAPSE_KEEP = 0.20            # Fraction of prior EMA retained on severe performance collapse
-MIN_SKILL_GATE = 0.01               # Must beat calibrated 4-bin climatology baseline by >= +1% pooled
-LOSS_DENOM_FLOOR = 0.05             # Denominator floor preventing quiet-round ratio blow-up
+EMA_ABSENT_DECAY = 0.90                  # Decay EMA by 10% per missed non-void round
+EMA_POOLED_DECAY = 0.98                  # Strictly proper rolling linear pooling (~50-round window; lets upgraded models recover)
+ABSENT_PROPER_PENALTY_FRAC = 0.06        # Absent non-void round incurs -6% baseline loss penalty + 0 credit (blocks cherry-picking)
+EMA_COLLAPSE_SKILL_WARN = -0.15          # Round skill below this triggers rapid EMA collapse decay
+EMA_COLLAPSE_SKILL_CUT = -0.30           # Round skill below this immediately zeroes EMA (stops uniform banking)
+EMA_COLLAPSE_KEEP = 0.20                 # Fraction of prior EMA retained on severe performance collapse
+MIN_SKILL_GATE = 0.01                    # Must beat calibrated 4-bin climatology baseline by >= +1% pooled
+LOSS_DENOM_FLOOR = 0.05                  # Denominator floor preventing quiet-round ratio blow-up
 BRIER_DENOM_FLOOR = 0.02
 CONSENSUS_MAX_MINER_WEIGHT = 0.35   # Consensus-only per-CLUSTER cap (never lifts small weights; excess anchors to climatology)
 CONSENSUS_NEFF_PRIOR = 1.5          # Retained for backward-compatible imports; superseded by cluster-level trust below

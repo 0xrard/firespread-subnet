@@ -43,12 +43,17 @@ jobs:
 
       - name: Run live Australia NASA FIRMS cycle & verify Supabase sync
         env:
+          SUPABASE_URL_VAR: ${{ vars.SUPABASE_URL || '' }}
           SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://vyotiumoqvkmvungtxci.supabase.co' }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY || '' }}
+          FIRESPREAD_STATE_EPOCH: v3
         run: |
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
             echo "::error::SUPABASE_SERVICE_KEY secret is not configured in GitHub Repo Settings -> Secrets and variables -> Actions. Failing fast to prevent false-green sync."
             exit 1
           fi
-          python scripts/run_live_cycle.py --discover-axons --require-supabase --state-file data/validator_state.json
+          if [ -z "$SUPABASE_URL_VAR" ]; then
+            echo "::warning::vars.SUPABASE_URL is not configured in GitHub Repo Settings -> Variables -> Actions; using fallback URL."
+          fi
+          python scripts/run_live_cycle.py --discover-axons --require-supabase --state-file data/validator_state.json --state-epoch "$FIRESPREAD_STATE_EPOCH"

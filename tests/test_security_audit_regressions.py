@@ -21,13 +21,11 @@ from fastapi.testclient import TestClient
 from firespread.chain import BittensorChainClient, is_public_routable_ip, validate_axon_endpoint
 from firespread.config import GRID_SIZE
 from firespread.data.firms import FireCluster, FireDetection, SatellitePass
-from firespread.data.grid import compute_roi_mask
 from firespread.data.weather import summarize_cloud_at_t1
 from firespread.miner_server import create_miner_app
 from firespread.miners import (
     CalibratedSpatioMLMiner,
     IsotropicDiffusionMiner,
-    LazyStaticMiner,
     WindSlopePhysicsMiner,
 )
 from firespread.network import (

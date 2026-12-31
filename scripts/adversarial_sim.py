@@ -4,7 +4,7 @@
 Properly tests ALL anti-gaming claims simultaneously (§4 #7):
 - Lazy static baseline miner -> 0.0% weight
 - Random uniform noise miner -> 0.0% weight
-- Delayed copycat arriving >200ms after originator -> copycat_flag=True, 0.0% weight
+- Delayed copycat arriving >200ms after originator -> copycat_flag=True, soft arrival dilution (~2.9% weight vs 56%/41% honest, never hard-zero)
 - 3 simultaneous exact Sybil clones (arriving within <=200ms window alongside originator) -> sybil_flag=True, 1/k^2 dilution
 - 4 noisy Sybil clones (clone + uniform ±0.03 noise) -> sybil_flag=True, residual-kernel cluster sharing
 """

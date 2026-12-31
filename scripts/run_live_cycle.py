@@ -65,6 +65,11 @@ def main() -> None:
         help="Path to persistent receipt-store & EMA state JSON",
     )
     parser.add_argument(
+        "--state-epoch",
+        default=os.getenv("FIRESPREAD_STATE_EPOCH", "v3"),
+        help="Epoch key for private Supabase validator_state backup/restore (default: v3)",
+    )
+    parser.add_argument(
         "--allow-private-endpoints",
         action="store_true",
         help="Permit localhost/private miner URLs (local development/testing only; default False)",
@@ -80,6 +85,21 @@ def main() -> None:
     cfg = load_runtime_config(deploy_file=deploy_file)
     deploy_info = cfg["deploy_info"]
     netuid = cfg["netuid"]
+
+    storage = FireSpreadStorage(
+        snapshot_paths=[
+            ROOT / "data" / "firespread_snapshot.json",
+            ROOT / "web" / "public" / "data" / "firespread_snapshot.json",
+        ]
+    )
+    state_path = Path(args.state_file)
+    state_restore_res = storage.restore_validator_state(state_path, epoch=args.state_epoch)
+    if state_restore_res.get("restored"):
+        print(
+            f"[FireSpread] Restored missing local state from Supabase backup (epoch={args.state_epoch}, "
+            f"updated_at={state_restore_res.get('updated_at')})",
+            flush=True,
+        )
 
     chain_client = BittensorChainClient(
         network=cfg["network"],
@@ -112,7 +132,7 @@ def main() -> None:
         chain_client=chain_client,
         remote_endpoints=remote_endpoints,
         network_client=net_client,
-        state_path=Path(args.state_file),
+        state_path=state_path,
         discover_metagraph_miners=args.discover_axons,
         allow_private_endpoints=args.allow_private_endpoints,
     )
@@ -140,14 +160,13 @@ def main() -> None:
         st["last_weights_tx"] = deploy_info["last_weights_tx"]
         st["last_weights_mode"] = deploy_info.get("last_weights_mode", "commit_weights")
 
-    storage = FireSpreadStorage(
-        snapshot_paths=[
-            ROOT / "data" / "firespread_snapshot.json",
-            ROOT / "web" / "public" / "data" / "firespread_snapshot.json",
-        ]
-    )
     written = storage.write_snapshot(payload)
     supa_res = storage.sync_supabase(payload)
+    state_backup_res = storage.backup_validator_state(
+        state_path,
+        epoch=args.state_epoch,
+        updated_at_utc=str(payload.get("generated_at_utc") or ""),
+    )
     verify_res: dict[str, object] | None = None
     if supa_res.get("synced"):
         verify_res = storage.verify_supabase_sync(payload)
@@ -167,10 +186,11 @@ def main() -> None:
         )
     print(f"\n  Snapshots written: {written}")
     print(f"  Supabase sync:     {supa_res}")
+    print(f"  State backup:      {state_backup_res}")
     if verify_res is not None:
         print(f"  Supabase verify:   {verify_res}")
 
-    _write_github_step_summary(payload, supa_res, verify_res)
+    _write_github_step_summary(payload, supa_res, verify_res, state_backup_res=state_backup_res)
 
     if args.require_supabase:
         if not supa_res.get("synced"):
@@ -185,6 +205,7 @@ def _write_github_step_summary(
     payload: dict[str, object],
     supa_res: dict[str, object],
     verify_res: dict[str, object] | None,
+    state_backup_res: dict[str, object] | None = None,
 ) -> None:
     """Append a public verifiable sync audit summary to $GITHUB_STEP_SUMMARY when running in GitHub Actions."""
     summary_path = os.getenv("GITHUB_STEP_SUMMARY", "").strip()
@@ -217,6 +238,10 @@ def _write_github_step_summary(
         f"| Supabase Upsert | `synced={supa_res.get('synced')}` ({table_str}) |",
         f"| Post-Sync Read-Back | `verified={v_ok}` (`auth={v_mode}`, `updated_at={v_ts}`, `live_rows={v_live}`) |",
     ]
+    if isinstance(state_backup_res, dict):
+        b_ok = bool(state_backup_res.get("backed_up"))
+        b_info = state_backup_res.get("status") if b_ok else state_backup_res.get("reason", "skipped")
+        lines.append(f"| Validator State Backup | `backed_up={b_ok}` (`epoch={state_backup_res.get('epoch')}`, `{b_info}`) |")
     if v_err:
         lines.append(f"| Read-Back Errors | `{v_err}` |")
     lines.append("")

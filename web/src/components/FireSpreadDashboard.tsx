@@ -72,19 +72,23 @@ function modelPlainCaption(
         ? `0% weight — probation (${roundsScored}/4 passes)`
         : "0% weight — below +1% pooled gate"
       : `${Math.round(mf.weight * 100)}% weight`;
+  const isSealed = Boolean(mf.prob_grid_sealed) || !mf.prob_grid || mf.prob_grid.length === 0;
+  const sealedNote = isSealed
+    ? " Individual grid sealed until commit window closes (anti-copy); map shows consensus."
+    : "";
   if (lower.includes("lazy")) {
-    return `${mf.miner_name} (${wtLabel}): assumes fire won't move, so spread zones vanish.`;
+    return `${mf.miner_name} (${wtLabel}): assumes fire won't move, so spread zones vanish.${sealedNote}`;
   }
   if (lower.includes("ember")) {
-    return `${mf.miner_name} (${wtLabel}): ML model trained on prior Australian NASA passes.`;
+    return `${mf.miner_name} (${wtLabel}): ML model trained on prior Australian NASA passes.${sealedNote}`;
   }
   if (lower.includes("rothermel")) {
-    return `${mf.miner_name} (${wtLabel}): physics model pushing spread along wind & uphill slopes.`;
+    return `${mf.miner_name} (${wtLabel}): physics model pushing spread along wind & uphill slopes.${sealedNote}`;
   }
   if (lower.includes("isotropic")) {
-    return `${mf.miner_name} (${wtLabel}): spreads evenly in all directions, ignoring wind.`;
+    return `${mf.miner_name} (${wtLabel}): spreads evenly in all directions, ignoring wind.${sealedNote}`;
   }
-  return `${mf.miner_name} (${wtLabel}): competing fire spread model.`;
+  return `${mf.miner_name} (${wtLabel}): competing fire spread model.${sealedNote}`;
 }
 
 function shortModelChipName(name: string, weight: number): string {
@@ -311,7 +315,9 @@ export default function FireSpreadDashboard() {
       return selectedLive.consensus_prob_grid;
     }
     const found = selectedLive.miner_forecasts.find((m) => m.uid === selectedMinerUid);
-    return found ? found.prob_grid : selectedLive.consensus_prob_grid;
+    return found && found.prob_grid && found.prob_grid.length > 0
+      ? found.prob_grid
+      : selectedLive.consensus_prob_grid;
   }, [mapMode, selectedLive, selectedAudit, selectedMinerUid]);
 
   if (error) {
@@ -796,11 +802,17 @@ export default function FireSpreadDashboard() {
                     </button>
                     {selectedLive.miner_forecasts.map((mf) => {
                       const isLazy = mf.miner_name.toLowerCase().includes("lazy");
+                      const isSealed = Boolean(mf.prob_grid_sealed) || !mf.prob_grid || mf.prob_grid.length === 0;
                       return (
                         <button
                           key={mf.uid}
                           type="button"
                           onClick={() => setSelectedMinerUid(mf.uid)}
+                          title={
+                            isSealed
+                              ? "Individual miner grid is sealed until the commit window closes (prevents forecast copying); map displays consensus."
+                              : undefined
+                          }
                           className={`min-h-[34px] shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition active:scale-[0.97] sm:min-h-0 sm:px-2.5 cursor-pointer ${
                             selectedMinerUid === mf.uid
                               ? isLazy
@@ -811,9 +823,10 @@ export default function FireSpreadDashboard() {
                               : mf.weight === 0
                               ? "bg-zinc-900/80 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
                               : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-white"
-                          }`}
+                          } ${isSealed && selectedMinerUid !== mf.uid ? "opacity-80" : ""}`}
                         >
                           {shortModelChipName(mf.miner_name, mf.weight)}
+                          {isSealed ? " · sealed" : ""}
                         </button>
                       );
                     })}

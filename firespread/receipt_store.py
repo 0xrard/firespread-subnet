@@ -17,7 +17,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from firespread.config import COMMIT_DEADLINE_MARGIN_S
+from firespread.config import (
+    COMMIT_DEADLINE_MARGIN_S,
+    COMMIT_MAX_DELAY_AFTER_T0_S,
+    MIN_COMMIT_LEAD_TIME_S,
+)
 from firespread.protocol import FireChallenge, ForecastReceipt, MinerForecast, WeatherContext
 
 
@@ -35,9 +39,13 @@ class ValidatorReceiptStore:
         self,
         state_path: Path | str | None = None,
         deadline_margin_s: float = COMMIT_DEADLINE_MARGIN_S,
+        min_lead_time_s: float = MIN_COMMIT_LEAD_TIME_S,
+        max_commit_delay_s: float = COMMIT_MAX_DELAY_AFTER_T0_S,
     ) -> None:
         self.state_path = Path(state_path) if state_path is not None else None
         self.deadline_margin_s = float(deadline_margin_s)
+        self.min_lead_time_s = float(min_lead_time_s)
+        self.max_commit_delay_s = float(max_commit_delay_s)
         self.pending_rounds: dict[str, dict[str, Any]] = {}
         self.settled_rounds: dict[str, dict[str, Any]] = {}
         self.settled_receipt_keys: set[str] = set()
@@ -138,7 +146,11 @@ class ValidatorReceiptStore:
 
     def deadline_for_challenge(self, challenge: FireChallenge) -> datetime:
         t0_dt = _parse_utc(challenge.t0_utc)
-        computed = t0_dt + timedelta(hours=float(challenge.horizon_hours)) - timedelta(seconds=self.deadline_margin_s)
+        horizon_s = max(0.0, float(challenge.horizon_hours) * 3600.0)
+        eff_margin_s = max(self.deadline_margin_s, min(self.min_lead_time_s, 0.25 * horizon_s))
+        computed = t0_dt + timedelta(seconds=max(0.0, horizon_s - eff_margin_s))
+        if self.max_commit_delay_s > 0.0:
+            computed = min(computed, t0_dt + timedelta(seconds=self.max_commit_delay_s))
         if challenge.deadline_utc:
             try:
                 explicit = _parse_utc(challenge.deadline_utc)
@@ -146,6 +158,43 @@ class ValidatorReceiptStore:
             except Exception:
                 pass
         return computed
+
+    def seal_challenge(self, round_id: str, sealed_at_utc: datetime | str | None = None) -> bool:
+        """Permanently close the commit window for an open challenge so no cross-run late commits are accepted."""
+        entry = self.pending_rounds.get(round_id)
+        if entry is None:
+            return False
+        if entry.get("commit_closed"):
+            return True
+        sealed_dt = (
+            _parse_utc(sealed_at_utc)
+            if isinstance(sealed_at_utc, str)
+            else (sealed_at_utc.astimezone(timezone.utc) if isinstance(sealed_at_utc, datetime) else datetime.now(timezone.utc))
+        )
+        entry["commit_closed"] = True
+        entry["commit_closed_at_utc"] = sealed_dt.isoformat()
+        self.save()
+        return True
+
+    def is_commit_window_closed(self, round_id: str, now_utc: datetime | str | None = None) -> bool:
+        """True if this validator sealed the round OR the challenge commit deadline has passed."""
+        entry = self.pending_rounds.get(round_id)
+        if entry is None:
+            return round_id in self.settled_rounds
+        if entry.get("commit_closed"):
+            return True
+        now_dt = (
+            _parse_utc(now_utc)
+            if isinstance(now_utc, str)
+            else (now_utc.astimezone(timezone.utc) if isinstance(now_utc, datetime) else datetime.now(timezone.utc))
+        )
+        dl_iso = entry.get("deadline_utc")
+        if dl_iso:
+            try:
+                return now_dt > _parse_utc(str(dl_iso))
+            except Exception:
+                pass
+        return False
 
     def _find_pending_by_event_key(self, ev_key: str) -> tuple[str, dict[str, Any]] | None:
         for rid, entry in self.pending_rounds.items():
@@ -249,8 +298,16 @@ class ValidatorReceiptStore:
 
         if rec_dt > dl_dt:
             return False, f"late_after_deadline ({rec_dt.isoformat()} > {dl_dt.isoformat()})"
-        if t1_dt is not None and rec_dt >= t1_dt:
-            return False, f"received_after_t1 ({rec_dt.isoformat()} >= {t1_dt.isoformat()})"
+        if t1_dt is not None:
+            if rec_dt >= t1_dt:
+                return False, f"received_after_t1 ({rec_dt.isoformat()} >= {t1_dt.isoformat()})"
+            gap_s = (t1_dt - t0_dt).total_seconds()
+            eff_lead_s = min(self.min_lead_time_s, max(0.0, gap_s - 1800.0))
+            if eff_lead_s > 0.0 and rec_dt > t1_dt - timedelta(seconds=eff_lead_s):
+                return (
+                    False,
+                    f"insufficient_lead_time_before_t1 ({rec_dt.isoformat()} within {eff_lead_s:.0f}s of {t1_dt.isoformat()})",
+                )
 
         # Reject backdated or future-dated submitted_at_utc relative to t0 / received_at / deadline
         if sub_dt > dl_dt:
@@ -334,6 +391,10 @@ class ValidatorReceiptStore:
         existing_ev = self._find_pending_by_event_key(ev_key)
         if existing_ev is not None and existing_ev[0] != challenge.round_id:
             return False, "duplicate_event_round", None
+
+        open_entry = self.pending_rounds.get(challenge.round_id)
+        if open_entry is not None and open_entry.get("commit_closed"):
+            return False, "commit_window_closed", None
 
         now_dt = (
             _parse_utc(received_at_utc)

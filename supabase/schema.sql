@@ -86,3 +86,17 @@ create policy "Public read subnet_status" on public.subnet_status for select to 
 create policy "Public read miner_leaderboard" on public.miner_leaderboard for select to anon, authenticated using (true);
 create policy "Public read live_forecasts" on public.live_forecasts for select to anon, authenticated using (true);
 create policy "Public read verified_rounds" on public.verified_rounds for select to anon, authenticated using (true);
+
+-- Private Validator Receipt-Store & EMA state backup (service_role ONLY — ZERO public read/write!)
+-- Survives GitHub Actions 7-day cache expiration / 10 GB eviction without leaking unsealed miner prob_grids.
+create table if not exists public.validator_state (
+  epoch text primary key,
+  state jsonb not null,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.validator_state enable row level security;
+alter table public.validator_state force row level security;
+revoke all on public.validator_state from anon, authenticated;
+drop policy if exists "Public read validator_state" on public.validator_state;
+

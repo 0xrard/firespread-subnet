@@ -12,7 +12,7 @@ from firespread.miners import (
     LazyStaticMiner,
     WindSlopePhysicsMiner,
 )
-from firespread.protocol import FireChallenge, MinerForecast, WeatherContext
+from firespread.protocol import FireChallenge, WeatherContext
 from firespread.scoring import (
     brier_and_logloss,
     build_consensus_grid,
@@ -227,4 +227,26 @@ def test_missing_elevation_and_frp_grids_do_not_crash_ml_miner():
     assert miner.fit_from_history(challenges, truths) is True
     fc_fitted = miner.forecast(ch)
     assert len(fc_fitted.prob_grid) == ch.grid_size
+
+
+def test_ml_miner_reset_clears_fitted_state_to_prior():
+    ch, _ = _make_synthetic_challenge_and_truth(seed=80)
+    fresh = CalibratedSpatioMLMiner(1, "hk_ml")
+    prior_grid = fresh.predict_grid(ch)
+
+    miner = CalibratedSpatioMLMiner(1, "hk_ml")
+    challenges, truths = [], []
+    for s in range(81, 87):
+        c_i, g1_i = _make_synthetic_challenge_and_truth(seed=s)
+        challenges.append(c_i)
+        truths.append(g1_i)
+    assert miner.fit_from_history(challenges, truths) is True
+    assert miner._fitted_rounds > 0
+
+    miner.reset()
+    assert miner._model is None
+    assert miner._res_w is None
+    assert miner._fitted_rounds == 0
+    assert miner.predict_grid(ch) == prior_grid
+
 

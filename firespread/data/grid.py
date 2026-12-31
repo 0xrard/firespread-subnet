@@ -7,7 +7,7 @@ from typing import Iterable
 
 import numpy as np
 
-from firespread.config import CELL_SIZE_KM, GRID_RADIUS_KM, GRID_SIZE, SCORING_ROI_KM
+from firespread.config import CELL_SIZE_KM, GRID_SIZE, SCORING_ROI_KM
 from firespread.data.firms import FireDetection, km_offsets
 from firespread.protocol import FireChallenge
 

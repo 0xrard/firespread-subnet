@@ -24,11 +24,13 @@ Security & Economic Invariants (post-audit hardened):
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 from typing import Any, Sequence
 
 import numpy as np
 
 from firespread.config import (
+    ABSENT_PROPER_PENALTY_FRAC,
     BRIER_DENOM_FLOOR,
     BRIER_WEIGHT,
     CLIMATOLOGY_MIN_RATE,
@@ -57,7 +59,6 @@ from firespread.config import (
     CLUSTER_IID_STDMAD_SPAN,
     CLUSTER_IID_VCOS_FLOOR,
     CLUSTER_IID_VCOS_SPAN,
-    CLUSTER_KERNEL_FLOOR,
     CLUSTER_L1_DECAY_SCALE,
     CLUSTER_PROX_L1_SCALE,
     CLUSTER_PROX_VCOS_FLOOR,
@@ -792,6 +793,42 @@ def compute_miner_agreement(
     return round(max(0.0, min(100.0, (1.0 - mean_abs_diff) * 100.0)), 1)
 
 
+def _resolve_arrival_timings_ms(forecasts: Sequence[MinerForecast]) -> list[float]:
+    """Resolve anti-copy arrival timestamps preserving intra-run monotonic precision
+    while ordering cross-run receipts by absolute validator `received_at_utc`.
+    """
+    raw_arr = [float(f.arrival_ms if f.arrival_ms is not None else f.latency_ms) for f in forecasts]
+    if len(forecasts) < 2:
+        return raw_arr
+    rec_dts: list[datetime] = []
+    for f in forecasts:
+        if not f.received_at_utc:
+            return raw_arr
+        try:
+            dt = datetime.fromisoformat(str(f.received_at_utc).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            rec_dts.append(dt.astimezone(timezone.utc))
+        except Exception:
+            return raw_arr
+    min_dt = min(rec_dts)
+    rec_ms = [(dt - min_dt).total_seconds() * 1000.0 for dt in rec_dts]
+    # Single fan-out (all receipts within 5s, bounded by LATENCY_HARD_MS=4s): preserve monotonic arrival_ms
+    if max(rec_ms) <= 5000.0:
+        return raw_arr
+    # Cross-run receipts: cluster into runs separated by >5s, adding run's absolute UTC offset to arrival_ms
+    order = sorted(range(len(rec_ms)), key=lambda i: rec_ms[i])
+    run_base = [0.0] * len(rec_ms)
+    cur_base = rec_ms[order[0]]
+    prev_t = cur_base
+    for idx in order:
+        if rec_ms[idx] - prev_t > 5000.0:
+            cur_base = rec_ms[idx]
+        run_base[idx] = cur_base
+        prev_t = rec_ms[idx]
+    return [run_base[i] + raw_arr[i] for i in range(len(forecasts))]
+
+
 def settle_round(
     challenge: FireChallenge,
     forecasts: Sequence[MinerForecast],
@@ -920,9 +957,9 @@ def settle_round(
 
     # B-08: Validate every forecast grid individually; invalid grids earn 0.0 score & 0.0 round weight
     valid_indices: list[int] = []
+    valid_forecasts: list[MinerForecast] = []
     valid_roi_vecs: list[np.ndarray] = []
     valid_latencies: list[float] = []
-    valid_arrivals: list[float] = []
     grid_arrays: list[np.ndarray | None] = []
 
     for idx, f in enumerate(unique_forecasts):
@@ -930,10 +967,11 @@ def settle_round(
         grid_arrays.append(arr)
         if arr is not None:
             valid_indices.append(idx)
+            valid_forecasts.append(f)
             valid_roi_vecs.append(arr[roi_mask])
             valid_latencies.append(float(f.latency_ms))
-            valid_arrivals.append(float(f.arrival_ms if f.arrival_ms is not None else f.latency_ms))
 
+    valid_arrivals = _resolve_arrival_timings_ms(valid_forecasts)
     ac_for_valid = compute_anti_copy_multipliers(
         valid_roi_vecs,
         valid_latencies,
@@ -944,18 +982,39 @@ def settle_round(
         idx: ac for idx, ac in zip(valid_indices, ac_for_valid)
     }
 
+    denom_proper_round = max(base_proper, LOSS_DENOM_FLOOR)
+    denom_brier_round = max(base_brier, BRIER_DENOM_FLOOR)
+
     updated_ema = dict(prior_ema_scores)
     present_uids = {int(f.uid) for f in unique_forecasts}
-    all_tracked_uids = set(updated_ema.keys()) | set(int(u) for u in (expected_uids or []))
+    all_tracked_uids = (
+        set(updated_ema.keys())
+        | set(int(u) for u in (expected_uids or []))
+        | (set(int(u) for u in pooled_stats.keys()) if pooled_stats is not None else set())
+    )
     if reward_enabled:
-        # A5: Decay EMA for absent miners on non-void rewarded rounds
+        # A5 + anti-cherry-picking: absent tracked miners decay EMA AND accrue a modest negative
+        # proper-loss & 0-credit penalty in pooled_stats so skipping hard rounds never pays.
         for uid in all_tracked_uids:
-            if uid not in present_uids and uid in updated_ema:
+            if uid in present_uids:
+                continue
+            if uid in updated_ema:
                 decayed = float(updated_ema[uid]) * EMA_ABSENT_DECAY
                 updated_ema[uid] = 0.0 if decayed < 1e-5 else decayed
-                if pooled_stats is not None and uid in pooled_stats:
-                    for k in ("proper_gain_sum", "base_proper_sum", "brier_gain_sum", "base_brier_sum"):
-                        pooled_stats[uid][k] = pooled_stats[uid].get(k, 0.0) * EMA_ABSENT_DECAY
+            if pooled_stats is not None and uid in pooled_stats:
+                ps_abs = pooled_stats[uid]
+                ps_abs["proper_gain_sum"] = (
+                    ps_abs.get("proper_gain_sum", 0.0) * EMA_POOLED_DECAY
+                    - ABSENT_PROPER_PENALTY_FRAC * denom_proper_round
+                )
+                ps_abs["base_proper_sum"] = ps_abs.get("base_proper_sum", 0.0) * EMA_POOLED_DECAY + denom_proper_round
+                ps_abs["brier_gain_sum"] = (
+                    ps_abs.get("brier_gain_sum", 0.0) * EMA_POOLED_DECAY
+                    - ABSENT_PROPER_PENALTY_FRAC * denom_brier_round
+                )
+                ps_abs["base_brier_sum"] = ps_abs.get("base_brier_sum", 0.0) * EMA_POOLED_DECAY + denom_brier_round
+                ps_abs["credit_mult_sum"] = ps_abs.get("credit_mult_sum", 0.0) * EMA_POOLED_DECAY
+                ps_abs["credit_weight_sum"] = ps_abs.get("credit_weight_sum", 0.0) * EMA_POOLED_DECAY + 1.0
 
     probation_target = (
         int(min_probation_rounds)
@@ -1023,13 +1082,13 @@ def settle_round(
                     "rounds": 0.0,
                 },
             )
-            # Linear pooling across history + fast-adapting recent proper-loss EMA (stops reputation banking)
+            # Rolling strictly proper linear pooling + fast-adapting recent proper-loss EMA (stops reputation banking)
             ps["proper_gain_sum"] = ps.get("proper_gain_sum", 0.0) * EMA_POOLED_DECAY + proper_gain
             ps["base_proper_sum"] = ps.get("base_proper_sum", 0.0) * EMA_POOLED_DECAY + denom_proper
             ps["brier_gain_sum"] = ps.get("brier_gain_sum", 0.0) * EMA_POOLED_DECAY + brier_gain
             ps["base_brier_sum"] = ps.get("base_brier_sum", 0.0) * EMA_POOLED_DECAY + denom_brier
-            ps["brier_sum"] = ps.get("brier_sum", 0.0) + float(brier)
-            ps["brier_count"] = ps.get("brier_count", 0.0) + 1.0
+            ps["brier_sum"] = ps.get("brier_sum", 0.0) * EMA_POOLED_DECAY + float(brier)
+            ps["brier_count"] = ps.get("brier_count", 0.0) * EMA_POOLED_DECAY + 1.0
             ps["credit_mult_sum"] = ps.get("credit_mult_sum", 0.0) * EMA_POOLED_DECAY + credit_mult
             ps["credit_weight_sum"] = ps.get("credit_weight_sum", 0.0) * EMA_POOLED_DECAY + 1.0
             ps["recent_gain_ema"] = ps.get("recent_gain_ema", 0.0) * 0.75 + proper_gain

@@ -15,8 +15,8 @@
       "avg_brier": 0.05165,
       "avg_log_loss": 0.18303,
       "avg_proper_loss": 0.13661,
-      "pooled_skill_vs_climatology": 0.0318,
-      "normalized_weight": 0.2344
+      "pooled_skill_vs_climatology": 0.0217,
+      "normalized_weight": 0.1585
     },
     {
       "uid": 1,
@@ -26,8 +26,8 @@
       "avg_brier": 0.05263,
       "avg_log_loss": 0.18472,
       "avg_proper_loss": 0.13817,
-      "pooled_skill_vs_climatology": 0.0207,
-      "normalized_weight": 0.4768
+      "pooled_skill_vs_climatology": 0.0217,
+      "normalized_weight": 0.4938
     },
     {
       "uid": 2,
@@ -37,8 +37,8 @@
       "avg_brier": 0.05225,
       "avg_log_loss": 0.18662,
       "avg_proper_loss": 0.13905,
-      "pooled_skill_vs_climatology": 0.0146,
-      "normalized_weight": 0.2889
+      "pooled_skill_vs_climatology": 0.0165,
+      "normalized_weight": 0.3477
     },
     {
       "uid": 4,
@@ -48,7 +48,7 @@
       "avg_brier": 0.08038,
       "avg_log_loss": 0.74055,
       "avg_proper_loss": 0.47558,
-      "pooled_skill_vs_climatology": -2.3626,
+      "pooled_skill_vs_climatology": -2.3984,
       "normalized_weight": 0.0
     }
   ]

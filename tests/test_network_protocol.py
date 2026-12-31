@@ -211,3 +211,78 @@ def test_hybrid_validator_queries_live_localhost_miner():
     finally:
         server.should_exit = True
         thread.join(timeout=3.0)
+
+
+def test_verify_validator_request_requires_nonce_and_blocks_concurrent_replay():
+    """Regression test: empty request_nonce rejected when seen_nonces is active; concurrent replays allow only 1 hit."""
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timezone
+    from firespread.network import canonical_request_bytes, sign_validator_request, verify_validator_request
+
+    kp_val = Keypair.create_from_uri("//FireSpread/Test/NonceVal")
+    ts = datetime.now(timezone.utc).isoformat()
+    seen: dict[str, float] = {}
+
+    # 1. Valid cryptographic signature with empty nonce MUST be rejected when replay tracking is active
+    msg_empty = canonical_request_bytes(
+        round_id="R-NONCE",
+        validator_hotkey=kp_val.ss58_address,
+        timestamp_iso=ts,
+        challenge_hash="ch1",
+        target_uid=1,
+        target_hotkey="5Miner",
+        request_nonce="",
+    )
+    raw_sig = kp_val.sign(msg_empty)
+    sig_empty = raw_sig.hex() if isinstance(raw_sig, (bytes, bytearray)) else str(raw_sig)
+    # Without replay tracking the signature itself is valid, proving rejection below is strictly due to empty nonce
+    assert verify_validator_request(
+        round_id="R-NONCE",
+        validator_hotkey=kp_val.ss58_address,
+        timestamp_iso=ts,
+        signature_hex=sig_empty,
+        allowed_validators={kp_val.ss58_address},
+        challenge_hash="ch1",
+        target_uid=1,
+        target_hotkey="5Miner",
+        request_nonce="",
+        seen_nonces=None,
+    ) is True
+    assert verify_validator_request(
+        round_id="R-NONCE",
+        validator_hotkey=kp_val.ss58_address,
+        timestamp_iso=ts,
+        signature_hex=sig_empty,
+        allowed_validators={kp_val.ss58_address},
+        challenge_hash="ch1",
+        target_uid=1,
+        target_hotkey="5Miner",
+        request_nonce="",
+        seen_nonces=seen,
+    ) is False
+
+    # 2. Concurrent requests carrying the same valid nonce MUST accept strictly 1 request (atomic lock)
+    nonce = "unique-nonce-999"
+    hdrs = sign_validator_request(
+        kp_val, "R-NONCE", ts, challenge_hash="ch1", target_uid=1, target_hotkey="5Miner", request_nonce=nonce
+    )
+    sig_valid = hdrs["X-FireSpread-Signature"]
+
+    def _call(_: int) -> bool:
+        return verify_validator_request(
+            round_id="R-NONCE",
+            validator_hotkey=kp_val.ss58_address,
+            timestamp_iso=ts,
+            signature_hex=sig_valid,
+            allowed_validators={kp_val.ss58_address},
+            challenge_hash="ch1",
+            target_uid=1,
+            target_hotkey="5Miner",
+            request_nonce=nonce,
+            seen_nonces=seen,
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(ex.map(_call, range(8)))
+    assert sum(1 for r in results if r) == 1
+

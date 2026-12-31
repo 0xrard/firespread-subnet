@@ -1117,4 +1117,268 @@ def test_live_settlement_walk_forward_climatology_zero_lookahead_and_v3_cache(tm
     assert "firespread-state-v1-" not in wf_text
 
 
+def test_cross_run_copier_cannot_grief_originator_via_fast_per_run_arrival():
+    """High-priority #1: Run-2 copier with faster per-run arrival_ms cannot grief Run-1 originator."""
+    from datetime import datetime, timedelta, timezone
+
+    rounds = _snapshot_rounds()
+    r = rounds[0]
+    ch = _round_challenge(r)
+    t0 = datetime(2026, 12, 30, 15, 0, tzinfo=timezone.utc)
+
+    phys = WindSlopePhysicsMiner(1, "hk_orig")
+    orig_grid = phys.predict_grid(ch)
+
+    fc_orig = _fc(1, orig_grid, arr=120.0)
+    fc_orig.round_id = ch.round_id
+    fc_orig.received_at_utc = (t0 + timedelta(minutes=10)).isoformat()
+
+    # Attacker submits an exact copy 2 hours later on a later cron run with faster local arrival_ms=90ms
+    fc_copy = _fc(99, [list(row) for row in orig_grid], arr=90.0)
+    fc_copy.round_id = ch.round_id
+    fc_copy.received_at_utc = (t0 + timedelta(hours=2, minutes=10)).isoformat()
+
+    settlement, _ = settle_round(
+        ch, [fc_orig, fc_copy], r["ground_truth_grid_t1"], (t0 + timedelta(hours=12)).isoformat(), {}
+    )
+    by_uid = {ms.uid: ms for ms in settlement.miner_scores}
+    assert by_uid[1].anti_copy_mult == 1.0, f"Originator must keep 1.0x credit, got {by_uid[1].anti_copy_mult}"
+    assert by_uid[1].sybil_flag is False
+    assert by_uid[1].copycat_flag is False
+    assert by_uid[99].copycat_flag is True
+    assert by_uid[99].anti_copy_mult < 0.15
+
+
+def test_commit_window_sealing_and_minimum_t1_lead_time(tmp_path: Path):
+    """High-priority #1/#2: seal_challenge blocks cross-run late commits; T1 lead time & 6.5h cap enforced."""
+    from datetime import datetime, timedelta, timezone
+    from firespread.protocol import format_utc_z, generate_round_id
+    from firespread.receipt_store import ValidatorReceiptStore
+
+    t0 = datetime(2026, 12, 30, 15, 0, tzinfo=timezone.utc)
+    rounds = _snapshot_rounds()
+    ch = _round_challenge(rounds[0])
+    ch.round_id = generate_round_id("AU-TEST-1", t0, prefix="LIVE-", horizon_hours=12.0)
+    ch.t0_utc = format_utc_z(t0)
+    ch.horizon_hours = 12.0
+    ch.deadline_utc = format_utc_z(t0 + timedelta(hours=11, minutes=30))
+
+    store = ValidatorReceiptStore(state_path=tmp_path / "state.json")
+    store.register_challenge(ch)
+
+    # 1. Late commit > 6.5h after T0 is rejected at ingestion even though explicit deadline was 11.5h
+    fc_late = _fc(2, ch.fire_grid_t0)
+    fc_late.round_id = ch.round_id
+    fc_late.commitment_hash = fc_late.compute_commitment_hash()
+    fc_late.challenge_hash = ch.compute_challenge_hash()
+    fc_late.submitted_at_utc = format_utc_z(t0 + timedelta(hours=7))
+    fc_late.received_at_utc = fc_late.submitted_at_utc
+    ok_late, reason_late, _ = store.record_receipt(ch, fc_late, received_at_utc=t0 + timedelta(hours=7))
+    assert ok_late is False and "late_after_deadline" in reason_late
+
+    # 2. Receipt accepted at T0 + 4.5h passes ingestion (<= 6.5h), then rejected at settlement if T1 is only 1h later
+    fc_edge = _fc(3, ch.fire_grid_t0)
+    fc_edge.round_id = ch.round_id
+    fc_edge.commitment_hash = fc_edge.compute_commitment_hash()
+    fc_edge.challenge_hash = ch.compute_challenge_hash()
+    fc_edge.submitted_at_utc = format_utc_z(t0 + timedelta(hours=4, minutes=30))
+    fc_edge.received_at_utc = fc_edge.submitted_at_utc
+    ok_edge, reason_edge, rec_edge = store.record_receipt(ch, fc_edge, received_at_utc=t0 + timedelta(hours=4, minutes=30))
+    assert ok_edge is True and rec_edge is not None, reason_edge
+    # Settlement with T1 at T0 + 5.5h -> only 1h lead time (< 2h MIN_COMMIT_LEAD_TIME_S) -> dropped!
+    assert store.receipts_to_forecasts([rec_edge], t1_utc=t0 + timedelta(hours=5, minutes=30), challenge=ch) == []
+    # Settlement with T1 at T0 + 10h -> 5.5h lead time (>= 2h) -> accepted!
+    assert len(store.receipts_to_forecasts([rec_edge], t1_utc=t0 + timedelta(hours=10), challenge=ch)) == 1
+
+    # 3. Sealing the round permanently blocks any further commits from other UIDs on later cron runs
+    assert store.seal_challenge(ch.round_id, sealed_at_utc=t0 + timedelta(hours=4, minutes=31)) is True
+    assert store.is_commit_window_closed(ch.round_id, now_utc=t0 + timedelta(hours=4, minutes=32)) is True
+    fc_cross_run = _fc(9, ch.fire_grid_t0)
+    fc_cross_run.round_id = ch.round_id
+    fc_cross_run.commitment_hash = fc_cross_run.compute_commitment_hash()
+    fc_cross_run.challenge_hash = ch.compute_challenge_hash()
+    fc_cross_run.submitted_at_utc = format_utc_z(t0 + timedelta(hours=4, minutes=35))
+    fc_cross_run.received_at_utc = fc_cross_run.submitted_at_utc
+    ok_sealed, reason_sealed, _ = store.record_receipt(ch, fc_cross_run, received_at_utc=t0 + timedelta(hours=4, minutes=35))
+    assert ok_sealed is False and reason_sealed == "commit_window_closed"
+
+
+def test_anti_cherry_picking_and_rolling_pooled_recovery():
+    """High-priority #3/#4: selective skipping hurts cherry-pickers; upgraded miners recover under rolling decay."""
+    rounds = _snapshot_rounds()
+    phys = WindSlopePhysicsMiner(1, "hk_honest")
+    iso = IsotropicDiffusionMiner(2, "hk_cherry")
+
+    # Classify rounds by whether iso beats baseline (cherry-picker only answers easy rounds)
+    ema_all, pooled_all, counts_all = {}, {}, {}
+    ema_cp, pooled_cp, counts_cp = {}, {}, {}
+    for rep in range(2):
+        for idx, r in enumerate(rounds):
+            ch = _round_challenge(r)
+            gt = r["ground_truth_grid_t1"]
+            f_h = _fc(1, phys.predict_grid(ch))
+            f_h.round_id = f"{ch.round_id}-r{rep}"
+            f_c = _fc(2, iso.predict_grid(ch))
+            f_c.round_id = f"{ch.round_id}-r{rep}"
+
+            # Honest miner answers every round
+            _, ema_all = settle_round(
+                ch, [f_h], gt, "2026-12-24T18:00:00+00:00",
+                ema_all, pooled_stats=pooled_all, miner_round_counts=counts_all, expected_uids=[1],
+            )
+            # Cherry-picker skips every other round (50% absent) after its first round
+            present = [f_c] if (idx == 0 and rep == 0) or (idx % 2 == 0) else []
+            _, ema_cp = settle_round(
+                ch, present, gt, "2026-12-24T18:00:00+00:00",
+                ema_cp, pooled_stats=pooled_cp, miner_round_counts=counts_cp, expected_uids=[2],
+            )
+
+    # Absent penalty must drive 50%-skipping cherry-picker below gate (zero/near-zero EMA)
+    cp_pooled_skill = pooled_cp[2]["proper_gain_sum"] / max(pooled_cp[2]["base_proper_sum"], 0.05)
+    assert cp_pooled_skill < 0.01, f"50% cherry-picker should fail +1% gate, got pooled skill={cp_pooled_skill:.4f}"
+    assert ema_cp.get(2, 0.0) < 1e-3, f"50% cherry-picker must not bank EMA, got {ema_cp.get(2, 0.0)}"
+
+    # Rolling EMA_POOLED_DECAY=0.98 lets an upgraded model recover from early bad rounds
+    ema_rec, pooled_rec, counts_rec = {}, {}, {}
+    bad_grid = [[0.45] * 21 for _ in range(21)]
+    for i in range(4):
+        ch = _round_challenge(rounds[i])
+        f_bad = _fc(7, bad_grid)
+        f_bad.round_id = f"bad-{i}"
+        _, ema_rec = settle_round(
+            ch, [f_bad], rounds[i]["ground_truth_grid_t1"], "2026-12-24T18:00:00+00:00",
+            ema_rec, pooled_stats=pooled_rec, miner_round_counts=counts_rec, expected_uids=[7],
+        )
+    assert ema_rec.get(7, 0.0) == 0.0
+    # Now miner upgrades to a strong calibrated model (ground-truth-blended good predictor) over 40 rounds
+    for k in range(45):
+        r = rounds[k % len(rounds)]
+        ch = _round_challenge(r)
+        gt_arr = np.asarray(r["ground_truth_grid_t1"], dtype=float)
+        base_arr = compute_climatology_baseline(ch.fire_grid_t0, ch.elevation_grid)
+        good_grid = np.clip(0.85 * base_arr + 0.15 * gt_arr, 0.001, 0.90).tolist()
+        f_good = _fc(7, good_grid)
+        f_good.round_id = f"good-{k}"
+        _, ema_rec = settle_round(
+            ch, [f_good], r["ground_truth_grid_t1"], "2026-12-24T18:00:00+00:00",
+            ema_rec, pooled_stats=pooled_rec, miner_round_counts=counts_rec, expected_uids=[7],
+        )
+    assert ema_rec.get(7, 0.0) > 0.01, f"Upgraded miner should recover under rolling pooled decay, got ema={ema_rec.get(7, 0.0)}"
+
+
+def test_private_validator_state_backup_restore_and_rls_schema(tmp_path: Path, monkeypatch):
+    """Medium-priority #5: private Supabase state backup/restore survives 7d cache eviction without public exposure."""
+    import json as _json
+    import firespread.storage as st_mod
+    from firespread.storage import FireSpreadStorage
+
+    remote_db: dict[str, dict] = {}
+    table_missing = False
+
+    class _Resp:
+        def __init__(self, code: int, body):
+            self.status_code = code
+            self._body = body
+            self.is_success = 200 <= code < 300
+            self.text = body if isinstance(body, str) else _json.dumps(body)
+
+        def json(self):
+            return self._body
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def post(self, url, json=None):
+            if table_missing:
+                return _Resp(404, '{"code":"PGRST205","message":"Could not find table public.validator_state"}')
+            for row in (json or []):
+                remote_db[row["epoch"]] = row
+            return _Resp(201, [])
+
+        def get(self, url, params=None):
+            if table_missing:
+                return _Resp(404, '{"code":"PGRST205","message":"Could not find table public.validator_state"}')
+            ep = str((params or {}).get("epoch", "")).removeprefix("eq.")
+            row = remote_db.get(ep)
+            return _Resp(200, [row] if row else [])
+
+    monkeypatch.setattr(st_mod.httpx, "Client", _FakeClient)
+    storage = FireSpreadStorage(supabase_url="https://example.supabase.co", supabase_key="service-test-key")
+
+    state_file = tmp_path / "validator_state.json"
+    sample_state = {"ema_scores": {"1": 0.041}, "miner_round_counts": {"1": 7}, "pending_rounds": {}}
+    state_file.write_text(_json.dumps(sample_state), encoding="utf-8")
+
+    # 1. Backup succeeds & never overwrites existing local file on restore
+    b_res = storage.backup_validator_state(state_file, epoch="v3", updated_at_utc="2026-12-31T07:00:00Z")
+    assert b_res["backed_up"] is True
+    r_skip = storage.restore_validator_state(state_file, epoch="v3")
+    assert r_skip["restored"] is False and r_skip["reason"] == "local_state_exists"
+
+    # 2. Simulate 7-day GitHub Actions cache expiration (local file missing) -> restores exact state
+    state_file.unlink()
+    r_ok = storage.restore_validator_state(state_file, epoch="v3")
+    assert r_ok["restored"] is True
+    assert _json.loads(state_file.read_text(encoding="utf-8")) == sample_state
+
+    # 3. Graceful degradation if schema.sql migration hasn't been applied yet (404 / PGRST205)
+    table_missing = True
+    state_file.unlink()
+    assert storage.restore_validator_state(state_file, epoch="v3")["reason"] == "table_not_created_run_schema_sql"
+    state_file.write_text(_json.dumps(sample_state), encoding="utf-8")
+    assert storage.backup_validator_state(state_file, epoch="v3")["reason"] == "table_not_created_run_schema_sql"
+
+    # 4. Schema strictly enforces RLS and zero public read on validator_state
+    root = Path(__file__).resolve().parent.parent
+    sql = (root / "supabase" / "schema.sql").read_text(encoding="utf-8").lower()
+    assert "create table if not exists public.validator_state" in sql
+    assert "alter table public.validator_state force row level security" in sql
+    assert "revoke all on public.validator_state from anon, authenticated" in sql
+    assert 'create policy "public read validator_state"' not in sql
+
+
+def test_validator_skips_zero_weight_on_chain_submission(tmp_path: Path, monkeypatch):
+    """Regression test: run_live_cycle must NOT submit an all-zero weight vector on-chain."""
+    import firespread.validator as val_mod
+    from firespread.validator import FireSpreadValidator, build_default_miners
+
+    submitted_calls: list[tuple[list[int], list[float]]] = []
+
+    class _MockChain:
+        network = "test"
+        netuid = 781
+
+        def current_block(self):
+            return {"block": 9000000}
+
+        def get_metagraph_summary(self):
+            return [{"uid": u, "hotkey": f"hk_{u}"} for u in (1, 2, 3, 4)]
+
+        def submit_weights(self, uids, weights, **kwargs):
+            submitted_calls.append((list(uids), list(weights)))
+            raise AssertionError("submit_weights must not be called when all weights are zero")
+
+    monkeypatch.setattr(val_mod, "fetch_firms_detections", lambda window="7d": [])
+    monkeypatch.setattr(val_mod, "fetch_weather_batch", lambda coords, **kw: {})
+
+    val = FireSpreadValidator(
+        miners=build_default_miners(),
+        chain_client=_MockChain(),  # type: ignore[arg-type]
+        state_path=tmp_path / "state.json",
+    )
+    out = val.run_live_cycle(submit_on_chain=True, allow_historical_bootstrap=False)
+    assert submitted_calls == []
+    assert out["subnet_status"]["last_weights_tx"] is None
+
+
+
+
+
 

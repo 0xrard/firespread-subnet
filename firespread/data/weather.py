@@ -12,7 +12,6 @@ import httpx
 
 from firespread.config import (
     CELL_SIZE_KM,
-    GRID_RADIUS_KM,
     GRID_SIZE,
     MAX_WEATHER_BYTES,
     OPEN_METEO_ELEVATION_URL,
