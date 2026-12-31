@@ -47,6 +47,14 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         self._model: HistGradientBoostingRegressor | None = None
         self._fitted_rounds = 0
 
+    def reset(self) -> None:
+        """Drop any fitted state so inference falls back to the physics prior (no stale/lookahead fit)."""
+        self._res_w = None
+        self._res_mu = None
+        self._res_sd = None
+        self._model = None
+        self._fitted_rounds = 0
+
     @staticmethod
     def _fuel_adjustment(fuel: np.ndarray, g0: np.ndarray) -> np.ndarray:
         """Sentinel-2 land cover fuel modulation: blocks water/ice, suppresses bare/urban firebreaks,
@@ -218,7 +226,7 @@ class CalibratedSpatioMLMiner(BaseFireMiner):
         for ch, gt in zip(challenges, ground_truths):
             X_rich = extract_enriched_features(ch)
             roi = (
-                compute_roi_mask(ch.fire_grid_t0) & compute_land_mask(ch.elevation_grid, ch.fire_grid_t0)
+                compute_roi_mask(ch.fire_grid_t0) & compute_land_mask(ch.fire_grid_t0, ch.elevation_grid)
             ).reshape(-1)
             cnt = int(np.sum(roi))
             if cnt == 0:

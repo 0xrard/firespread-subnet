@@ -592,6 +592,17 @@ class FireSpreadValidator:
             already_recorded = self.receipt_store.is_settled(ch.round_id) or self.receipt_store.has_cluster_t0_round(
                 c.cluster_id, ch.t0_utc
             )
+            # Single shared eligibility rule for ML/climatology history (both bootstrap and rehydrate paths):
+            # non-occluded, known cloud status, and a real thermal delta (no static anomalies).
+            hist_eligible = (
+                cloud_status != "unknown"
+                and t1_cloud <= CLOUD_VOID_THRESHOLD_PCT
+                and any(
+                    ch.fire_grid_t0[y][x] != gt_grid[y][x]
+                    for y in range(GRID_SIZE)
+                    for x in range(GRID_SIZE)
+                )
+            )
 
             if emit_bootstrap and not already_recorded and emitted_boot < max_verified_rounds:
                 # Strict zero-lookahead: only include prior pairs whose T1 <= current T0
@@ -608,9 +619,11 @@ class FireSpreadValidator:
                         eligible_gt.append(pgt)
                         eligible_t0s.append(pt0g)
                         eligible_elevs.append(pel)
-                if len(eligible_ch) >= 4:
-                    for mm in ml_miners:
+                for mm in ml_miners:
+                    if len(eligible_ch) >= 4:
                         mm.fit_from_history(eligible_ch, eligible_gt)
+                    else:
+                        mm.reset()
 
                 clim_rates = (
                     fit_climatology_rates(eligible_t0s, eligible_gt, eligible_elevs)
@@ -655,23 +668,25 @@ class FireSpreadValidator:
                         {"t1_utc": t1_iso, "voided": settlement.voided, "mode": "historical_bootstrap"},
                     )
 
-                    if not settlement.voided:
+                    if hist_eligible and not settlement.voided:
                         past_challenges.append((t1_dt, ch))
                         past_truths.append(gt_grid)
                         past_t0s.append(ch.fire_grid_t0)
                         past_elevs.append(ch.elevation_grid or None)
+                    if not settlement.voided:
                         for ms in settlement.miner_scores:
                             if ms.source == "missing":
                                 continue
                             bootstrap_skill.setdefault(ms.uid, []).append(ms.skill_vs_static)
+                elif hist_eligible:
+                    # No local forecasts to score, but the verified pair still belongs in history
+                    past_challenges.append((t1_dt, ch))
+                    past_truths.append(gt_grid)
+                    past_t0s.append(ch.fire_grid_t0)
+                    past_elevs.append(ch.elevation_grid or None)
             else:
                 # Rehydrate completed non-occluded, non-static historical pairs for zero-lookahead ML/climatology fitting
-                has_change = any(
-                    ch.fire_grid_t0[y][x] != gt_grid[y][x]
-                    for y in range(GRID_SIZE)
-                    for x in range(GRID_SIZE)
-                )
-                if cloud_status != "unknown" and t1_cloud <= CLOUD_VOID_THRESHOLD_PCT and has_change:
+                if hist_eligible:
                     past_challenges.append((t1_dt, ch))
                     past_truths.append(gt_grid)
                     past_t0s.append(ch.fire_grid_t0)
@@ -701,7 +716,7 @@ class FireSpreadValidator:
             else:
                 uids = list(all_uids)
                 weights = [norm_weights[u] for u in uids]
-            if uids:
+            if uids and sum(weights) > 1e-12:
                 tx_result = self.chain_client.submit_weights(uids=uids, weights=weights)
                 # §3 #13: Attach set_weights_tx ONLY to a genuine pre_committed round settled in this cycle
                 pre_committed_rounds = [r for r in verified_rounds if r.settlement_mode == "pre_committed"]
@@ -735,9 +750,11 @@ class FireSpreadValidator:
                     live_elig_gt.append(pgt)
                     live_elig_t0.append(pt0g)
                     live_elig_el.append(pel)
-            if len(live_elig_ch) >= 4:
-                for mm in ml_miners:
+            for mm in ml_miners:
+                if len(live_elig_ch) >= 4:
                     mm.fit_from_history(live_elig_ch, live_elig_gt)
+                else:
+                    mm.reset()
             live_clim_rates = (
                 fit_climatology_rates(live_elig_t0, live_elig_gt, live_elig_el)
                 if len(live_elig_t0) >= 3
@@ -757,6 +774,11 @@ class FireSpreadValidator:
                 t0_utc=format_utc_z(last_pass.dt),
                 horizon_hours=12.0,
             )
+
+            if already_settled and existing_pending is None:
+                # Event already settled and no open round: nothing miners committed to can be shown.
+                # Skip instead of publishing a climatology-only "consensus" with zero miner forecasts.
+                continue
 
             accepted_fcs: list[MinerForecast] = []
             if existing_pending is not None:

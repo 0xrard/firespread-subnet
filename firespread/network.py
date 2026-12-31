@@ -17,6 +17,7 @@ import json
 import math
 import secrets
 import socket
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -312,6 +313,9 @@ def sign_validator_request(
     }
 
 
+_NONCE_LOCK = threading.Lock()
+
+
 def verify_validator_request(
     round_id: str,
     validator_hotkey: str,
@@ -344,14 +348,16 @@ def verify_validator_request(
     if age > max_age_seconds:
         return False
 
-    # Replay protection over (validator_hotkey, request_nonce) within freshness window
+    # Replay protection over (validator_hotkey, request_nonce) within freshness window.
+    # A nonce is mandatory whenever replay tracking is active (empty nonce => replayable).
+    nkey = f"{validator_hotkey}:{request_nonce}"
     if seen_nonces is not None:
-        now_ts = time.monotonic()
-        expired = [k for k, exp in seen_nonces.items() if exp < now_ts]
-        for k in expired:
-            seen_nonces.pop(k, None)
-        if request_nonce:
-            nkey = f"{validator_hotkey}:{request_nonce}"
+        if not request_nonce:
+            return False
+        with _NONCE_LOCK:
+            now_ts = time.monotonic()
+            for k in [k for k, exp in seen_nonces.items() if exp < now_ts]:
+                seen_nonces.pop(k, None)
             if nkey in seen_nonces:
                 return False
 
@@ -371,8 +377,11 @@ def verify_validator_request(
     except Exception:
         return False
 
-    if ok and seen_nonces is not None and request_nonce:
-        seen_nonces[f"{validator_hotkey}:{request_nonce}"] = time.monotonic() + max_age_seconds
+    if ok and seen_nonces is not None:
+        with _NONCE_LOCK:
+            if nkey in seen_nonces:
+                return False
+            seen_nonces[nkey] = time.monotonic() + max_age_seconds
     return ok
 
 
