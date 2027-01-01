@@ -160,11 +160,21 @@ class FireSpreadValidator:
         self.pooled_stats: dict[int, dict[str, float]] = {
             int(k): dict(v) for k, v in self.receipt_store.pooled_stats.items()
         }
+        self.uid_hotkeys: dict[int, str] = dict(self.receipt_store.uid_hotkeys)
         self.remote_hits: int = 0
         self.remote_misses: int = 0
+        self.remote_targets_queried: int = 0
+        self.discovery_error: str | None = None
+        self.last_weights_error: str | None = None
         self.discover_metagraph_miners = discover_metagraph_miners
+        for miner in self.miners:
+            self._bind_uid_hotkey(int(miner.uid), str(miner.hotkey))
         if self.discover_metagraph_miners and self.chain_client is not None:
-            self.refresh_metagraph_miners()
+            try:
+                self.refresh_metagraph_miners()
+            except Exception as exc:
+                # Transient chain RPC outages must not crash validator startup.
+                self.discovery_error = f"{type(exc).__name__}: {exc}"
 
     def refresh_metagraph_miners(self) -> dict[int, str]:
         """Dynamically discover ALL registered miner UIDs (>= 1) advertising valid public Axons (B-02).
@@ -191,10 +201,22 @@ class FireSpreadValidator:
             )
             if url is not None and hotkey:
                 self.remote_endpoints[uid] = url
-                self.remote_hotkeys[uid] = hotkey
+                self._bind_uid_hotkey(uid, hotkey)
                 self.miner_meta.setdefault(uid, (f"Miner-{uid}", "External Bittensor Miner"))
                 discovered[uid] = url
         return discovered
+
+    def _bind_uid_hotkey(self, uid: int, hotkey: str) -> None:
+        """Keep reputation bound to the hotkey currently occupying `uid`."""
+        reset = self.receipt_store.bind_uid_hotkey(uid, hotkey)
+        hk = str(hotkey or "").strip()
+        if hk:
+            self.remote_hotkeys[int(uid)] = hk
+            self.uid_hotkeys[int(uid)] = hk
+        if reset:
+            self.ema_scores.pop(int(uid), None)
+            self.miner_round_counts.pop(int(uid), None)
+            self.pooled_stats.pop(int(uid), None)
 
     def all_known_uids(self) -> list[int]:
         uids = {int(m.uid) for m in self.miners} | {int(u) for u in self.remote_endpoints.keys()} | {
@@ -234,6 +256,7 @@ class FireSpreadValidator:
                 remote_targets.append((uid, hotkey, self.remote_endpoints[uid]))
 
         remote_results = self.network_client.query_miners(remote_targets, challenge) if remote_targets else {}
+        self.remote_targets_queried += len(remote_targets)
         self.remote_hits += len(remote_results)
         self.remote_misses += max(0, len(remote_targets) - len(remote_results))
 
@@ -261,6 +284,7 @@ class FireSpreadValidator:
         self.receipt_store.ema_scores = dict(self.ema_scores)
         self.receipt_store.miner_round_counts = dict(self.miner_round_counts)
         self.receipt_store.pooled_stats = {int(k): dict(v) for k, v in self.pooled_stats.items()}
+        self.receipt_store.uid_hotkeys = dict(self.uid_hotkeys)
         self.receipt_store.save()
 
     def settle_pending_receipts(
@@ -293,6 +317,7 @@ class FireSpreadValidator:
             return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
         pending_items.sort(key=lambda item: _parse_utc(item[0].t0_utc))
+        marked_any = False
 
         for ch, receipts, entry in pending_items:
             c = clusters_by_id.get(ch.cluster_id)
@@ -323,7 +348,13 @@ class FireSpreadValidator:
             # Strictly verify every receipt signature + deadline + T1 ordering before settlement (B-01)!
             valid_fcs = self.receipt_store.receipts_to_forecasts(receipts, t1_pass.dt, challenge=ch)
             if not valid_fcs:
-                self.receipt_store.mark_settled(ch.round_id, [], {"voided": True, "reason": "no_pre_outcome_receipts"})
+                self.receipt_store.mark_settled(
+                    ch.round_id,
+                    [],
+                    {"voided": True, "reason": "no_pre_outcome_receipts"},
+                    persist=False,
+                )
+                marked_any = True
                 continue
 
             t1_dets = (
@@ -368,11 +399,14 @@ class FireSpreadValidator:
                 reward_enabled=True,
             )
             settlement.t0_anchors = entry.get("t0_anchors", {})
+            # Persist settlement flags and updated scores in one atomic save below.
             self.receipt_store.mark_settled(
                 ch.round_id,
                 [fc.uid for fc in valid_fcs],
                 {"t1_utc": format_utc_z(t1_pass.dt), "voided": settlement.voided},
+                persist=False,
             )
+            marked_any = True
             if not settlement.voided:
                 t1_dt_utc = t1_pass.dt if t1_pass.dt.tzinfo is not None else t1_pass.dt.replace(tzinfo=timezone.utc)
                 if not any(
@@ -382,7 +416,7 @@ class FireSpreadValidator:
                     avail_hist.append((t1_dt_utc, ch.fire_grid_t0, g1, ch.elevation_grid or None))
             settled_out.append(settlement)
 
-        if settled_out:
+        if marked_any or settled_out:
             self._sync_state_to_store()
         return settled_out
 
@@ -398,8 +432,9 @@ class FireSpreadValidator:
         if self.discover_metagraph_miners and self.chain_client is not None:
             try:
                 self.refresh_metagraph_miners()
-            except Exception:
-                pass
+                self.discovery_error = None
+            except Exception as exc:
+                self.discovery_error = f"{type(exc).__name__}: {exc}"
 
         detections = fetch_firms_detections(window="7d")
         now_utc = datetime.now(timezone.utc)
@@ -705,22 +740,51 @@ class FireSpreadValidator:
         # 3. Optional live Testnet weight submission (only when explicitly enabled by owner)
         tx_result: WeightSubmissionResult | None = None
         if submit_on_chain and self.chain_client is not None and self.chain_client.netuid is not None:
+            registered_hotkeys: dict[int, str] = {}
             try:
                 mg = self.chain_client.get_metagraph_summary()
-                registered_uids = {int(row["uid"]) for row in mg}
+                registered_hotkeys = {
+                    int(row["uid"]): str(row.get("hotkey", "")).strip()
+                    for row in mg
+                }
             except Exception:
-                registered_uids = set()
-            if registered_uids:
-                uids = [u for u in all_uids if u in registered_uids]
-                weights = [norm_weights[u] for u in uids]
+                registered_hotkeys = {}
+            if registered_hotkeys:
+                uids = []
+                weights = []
+                for u in all_uids:
+                    chain_hk = registered_hotkeys.get(u)
+                    if chain_hk is None:
+                        continue
+                    local_hk = str(self.remote_hotkeys.get(u) or self.uid_hotkeys.get(u) or "").strip()
+                    # Drop UIDs whose registered hotkey no longer matches the scored identity.
+                    if local_hk and chain_hk and local_hk != chain_hk:
+                        continue
+                    uids.append(u)
+                    weights.append(norm_weights[u])
             else:
                 uids = list(all_uids)
                 weights = [norm_weights[u] for u in uids]
             if uids and sum(weights) > 1e-12:
-                tx_result = self.chain_client.submit_weights(uids=uids, weights=weights)
+                try:
+                    tx_result = self.chain_client.submit_weights(uids=uids, weights=weights)
+                except Exception as exc:
+                    self.last_weights_error = f"{type(exc).__name__}: {exc}"
+                    tx_result = WeightSubmissionResult(
+                        success=False,
+                        mode="error",
+                        netuid=int(self.chain_client.netuid),
+                        block=cur_block,
+                        extrinsic_id=None,
+                        message=self.last_weights_error,
+                        uids=uids,
+                        weights=weights,
+                    )
+                if tx_result is not None and not tx_result.success:
+                    self.last_weights_error = self.last_weights_error or tx_result.message
                 # §3 #13: Attach set_weights_tx ONLY to a genuine pre_committed round settled in this cycle
                 pre_committed_rounds = [r for r in verified_rounds if r.settlement_mode == "pre_committed"]
-                if pre_committed_rounds and tx_result.extrinsic_id:
+                if pre_committed_rounds and tx_result is not None and tx_result.extrinsic_id:
                     pre_committed_rounds[-1].set_weights_tx = tx_result.extrinsic_id
 
         # 4. Generate LIVE 12-hour forward forecasts and persist PRE-OUTCOME RECEIPTS for future settlement (B-01!)
@@ -976,6 +1040,12 @@ class FireSpreadValidator:
                 "voided_cloud_rounds": len(verified_rounds) - len(non_void),
                 "remote_hits": self.remote_hits,
                 "remote_misses": self.remote_misses,
+                "remote_targets_queried": self.remote_targets_queried,
+                "zero_remote_miners_answered": bool(self.remote_targets_queried > 0 and self.remote_hits == 0),
+                "remote_queries_signed": self.network_client.validator_keypair is not None,
+                "discovery_error": self.discovery_error,
+                "last_weights_success": None if tx_result is None else bool(tx_result.success),
+                "last_weights_error": self.last_weights_error,
                 "pending_receipt_rounds": len(self.receipt_store.pending_rounds),
             },
             "miner_leaderboard": leaderboard,

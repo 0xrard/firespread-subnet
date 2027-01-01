@@ -216,6 +216,7 @@ class BittensorChainClient:
         total = sum(max(0.0, float(x)) for x in weights)
         norm_w = [max(0.0, float(x)) / total if total > 0 else 0.0 for x in weights]
 
+        commit_message = ""
         if use_commit_reveal:
             res = sub.execute(
                 bt.CommitWeights(
@@ -237,8 +238,21 @@ class BittensorChainClient:
                     uids=uids,
                     weights=norm_w,
                 )
+            commit_message = str(res.message)
+            if not self._should_fallback_to_set_weights(sub, nid, commit_message):
+                return WeightSubmissionResult(
+                    success=False,
+                    mode="commit_weights",
+                    netuid=nid,
+                    block=blk,
+                    extrinsic_id=getattr(res, "extrinsic_id", None),
+                    message=commit_message,
+                    uids=uids,
+                    weights=norm_w,
+                )
 
-        # Fallback to direct SetWeights (e.g. if commit-reveal is disabled on subnet)
+        # Fallback to SetWeights only when commit-reveal is actually unavailable.
+        # SetWeights auto-selects the subnet's configured path in Bittensor v11.
         res = sub.execute(
             bt.SetWeights(
                 netuid=nid,
@@ -248,13 +262,45 @@ class BittensorChainClient:
             ),
             w,
         )
+        fallback_msg = str(res.message)
+        if commit_message:
+            fallback_msg = f"commit_weights failed ({commit_message}); set_weights: {fallback_msg}"
         return WeightSubmissionResult(
             success=bool(res.success),
             mode="set_weights",
             netuid=nid,
             block=blk,
             extrinsic_id=getattr(res, "extrinsic_id", None),
-            message=str(res.message),
+            message=fallback_msg,
             uids=uids,
             weights=norm_w,
         )
+
+    def _should_fallback_to_set_weights(self, sub: Any, netuid: int, message: str) -> bool:
+        """Fall back from CommitWeights to SetWeights only when commit-reveal is disabled."""
+        msg = (message or "").lower()
+        disabled_markers = (
+            "commit reveal disabled",
+            "commit-reveal disabled",
+            "commit_reveal disabled",
+            "commit reveal is not enabled",
+            "commit-reveal is not enabled",
+            "commit reveal not enabled",
+            "commit-reveal not enabled",
+            "commit_reveal_weights_enabled is false",
+            "commit reveal weights disabled",
+        )
+        if any(marker in msg for marker in disabled_markers):
+            return True
+        try:
+            hyperparameters = sub.subnets.subnet_hyperparameters(netuid=netuid)
+            enabled = None
+            if isinstance(hyperparameters, dict):
+                enabled = hyperparameters.get("commit_reveal_weights_enabled")
+            else:
+                enabled = getattr(hyperparameters, "commit_reveal_weights_enabled", None)
+            if enabled is False or enabled == 0:
+                return True
+        except Exception:
+            return False
+        return False

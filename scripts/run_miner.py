@@ -16,6 +16,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -61,7 +62,12 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8091)
     parser.add_argument("--serve-axon", action="store_true", help="Publish external IP/port on-chain via bt.ServeAxon")
     parser.add_argument("--external-ip", default=None, help="Public IPv4 advertised on-chain when --serve-axon is set")
-    parser.add_argument("--ephemeral-key", action="store_true", help="Use temporary sr25519 keypair (local dev only)")
+    parser.add_argument("--ephemeral-key", action="store_true", help="Use a random temporary sr25519 keypair (local dev only)")
+    parser.add_argument(
+        "--dev-uri",
+        default="",
+        help="Optional deterministic development URI used only with --ephemeral-key (never for production)",
+    )
     parser.add_argument(
         "--allow-unsigned-dev",
         action="store_true",
@@ -69,7 +75,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--allowed-validators",
-        default="",
+        default=os.getenv("FIRESPREAD_ALLOWED_VALIDATORS", ""),
         help="Comma-separated ss58 validator hotkeys permitted to query this miner (auto-loaded from metagraph if omitted)",
     )
     args = parser.parse_args()
@@ -80,7 +86,10 @@ def main() -> None:
         allowed_validators = {h.strip() for h in args.allowed_validators.split(",") if h.strip()}
 
     if args.ephemeral_key:
-        signing_kp = Keypair.create_from_uri(f"//FireSpreadDev/{args.model}/{args.port}")
+        if args.dev_uri.strip():
+            signing_kp = Keypair.create_from_uri(args.dev_uri.strip())
+        else:
+            signing_kp = Keypair.create_from_mnemonic(Keypair.generate_mnemonic())
         hotkey_ss58 = signing_kp.ss58_address
         uid = args.uid if args.uid is not None else 1
         print(f"[FireSpread Miner] Ephemeral dev sr25519 hotkey: {hotkey_ss58} (UID {uid})", flush=True)

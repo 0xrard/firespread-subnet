@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 
 export const viewport: Viewport = {
@@ -9,16 +9,19 @@ export const viewport: Viewport = {
   themeColor: "#090b10",
 };
 
-const ibmPlexSans = IBM_Plex_Sans({
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
+const ibmPlexSans = localFont({
+  src: "../fonts/IBMPlexSans-Variable.ttf",
   variable: "--font-ibm-sans",
   display: "swap",
+  weight: "400 700",
 });
 
-const ibmPlexMono = IBM_Plex_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
+const ibmPlexMono = localFont({
+  src: [
+    { path: "../fonts/IBMPlexMono-Regular.ttf", weight: "400", style: "normal" },
+    { path: "../fonts/IBMPlexMono-Medium.ttf", weight: "500", style: "normal" },
+    { path: "../fonts/IBMPlexMono-SemiBold.ttf", weight: "600", style: "normal" },
+  ],
   variable: "--font-ibm-mono",
   display: "swap",
 });

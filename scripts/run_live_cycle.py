@@ -19,21 +19,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-# Load local .env if present (never overrides already-exported secure environment variables)
-_env_file = ROOT / ".env"
-if _env_file.exists():
-    for _line in _env_file.read_text(encoding="utf-8").splitlines():
-        _line = _line.strip()
-        if _line and not _line.startswith("#") and "=" in _line:
-            _k, _v = _line.split("=", 1)
-            if _v.strip():
-                os.environ.setdefault(_k.strip(), _v.strip())
-
 from firespread.chain import BittensorChainClient
 from firespread.config import load_runtime_config
 from firespread.network import FireSpreadNetworkClient
+from firespread.runtime import load_dotenv_file, load_request_signing_keypair, prepare_validator_state
 from firespread.storage import FireSpreadStorage
 from firespread.validator import FireSpreadValidator, build_default_miners
+
+# Load local .env if present (never overrides already-exported secure environment variables)
+load_dotenv_file(ROOT / ".env")
 
 
 def main() -> None:
@@ -79,6 +73,11 @@ def main() -> None:
         action="store_true",
         help="Fail with non-zero exit code unless Supabase upsert AND post-sync read-back verification succeed (CI mode)",
     )
+    parser.add_argument(
+        "--fail-on-zero-remote-miners",
+        action="store_true",
+        help="Exit nonzero when remote miners were queried and none returned a valid signed forecast",
+    )
     args = parser.parse_args()
 
     deploy_file = ROOT / "testnet_deployment.json"
@@ -93,11 +92,15 @@ def main() -> None:
         ]
     )
     state_path = Path(args.state_file)
-    state_restore_res = storage.restore_validator_state(state_path, epoch=args.state_epoch)
-    if state_restore_res.get("restored"):
+    state_prep = prepare_validator_state(storage, state_path, epoch=args.state_epoch)
+    if not state_prep.get("ready"):
+        print(f"ERROR: {state_prep.get('reason')}", file=sys.stderr)
+        sys.exit(1)
+    restore_res = state_prep.get("restore") if isinstance(state_prep.get("restore"), dict) else {}
+    if state_prep.get("source") == "supabase_backup":
         print(
-            f"[FireSpread] Restored missing local state from Supabase backup (epoch={args.state_epoch}, "
-            f"updated_at={state_restore_res.get('updated_at')})",
+            f"[FireSpread] Restored local state from Supabase backup (epoch={args.state_epoch}, "
+            f"updated_at={restore_res.get('updated_at')})",
             flush=True,
         )
 
@@ -108,12 +111,24 @@ def main() -> None:
         hotkey_name=cfg["validator_hotkey"],
     )
 
-    # Attempt to load validator signing keypair when available (needed to sign requests to auth-enforced miners)
-    validator_kp = None
-    try:
-        validator_kp = chain_client.wallet().hotkey
-    except Exception:
-        validator_kp = None
+    # Sign miner HTTP requests with a dedicated CI/request key when configured,
+    # otherwise fall back to the local wallet hotkey. Unsigned requests are rejected
+    # by fail-closed miners, so discovery is disabled when no signing key is available.
+    validator_kp, signing_source = load_request_signing_keypair(chain_client)
+    if validator_kp is not None:
+        print(
+            f"[FireSpread] Request-signing hotkey {validator_kp.ss58_address} (source={signing_source})",
+            flush=True,
+        )
+    elif args.discover_axons or args.miner_endpoints:
+        print(
+            "[FireSpread] WARNING: no request-signing key available "
+            f"(source={signing_source}). Skipping remote miner queries so local reference "
+            "miners are not replaced by unsigned requests that fail-closed miners reject.",
+            flush=True,
+        )
+        args.discover_axons = False
+        args.miner_endpoints = ""
 
     remote_endpoints: dict[int, str] = {}
     if args.miner_endpoints:
@@ -184,6 +199,14 @@ def main() -> None:
             f"  UID {m['uid']} | {m['miner_name']:22s} | Brier={m['avg_brier']:.4f} | "
             f"Skill={m['avg_skill_vs_static']:+.1%} | Weight={m['normalized_weight']:.4f}"
         )
+    print(f"  Remote miner hits/misses: {st.get('remote_hits', 0)}/{st.get('remote_misses', 0)}")
+    print(f"  Remote queries signed:    {st.get('remote_queries_signed')}")
+    if st.get("zero_remote_miners_answered"):
+        print("  WARNING: zero remote miners answered signed queries", flush=True)
+    if st.get("discovery_error"):
+        print(f"  Discovery error:          {st.get('discovery_error')}")
+    if st.get("last_weights_error"):
+        print(f"  Weight submission error:  {st.get('last_weights_error')}")
     print(f"\n  Snapshots written: {written}")
     print(f"  Supabase sync:     {supa_res}")
     print(f"  State backup:      {state_backup_res}")
@@ -192,13 +215,28 @@ def main() -> None:
 
     _write_github_step_summary(payload, supa_res, verify_res, state_backup_res=state_backup_res)
 
+    exit_code = 0
     if args.require_supabase:
         if not supa_res.get("synced"):
             print(f"ERROR: --require-supabase failed during upsert: {supa_res}", file=sys.stderr)
-            sys.exit(1)
+            exit_code = 1
         if not (verify_res and verify_res.get("verified")):
             print(f"ERROR: --require-supabase failed post-sync read-back verification: {verify_res}", file=sys.stderr)
-            sys.exit(1)
+            exit_code = 1
+    if args.fail_on_zero_remote_miners and st.get("zero_remote_miners_answered"):
+        print(
+            "ERROR: remote miners were queried but none answered; refusing to treat the cycle as healthy.",
+            file=sys.stderr,
+        )
+        exit_code = 1
+    if args.submit and st.get("last_weights_success") is False:
+        print(
+            f"ERROR: on-chain weight submission failed: {st.get('last_weights_error') or st.get('last_weights_mode')}",
+            file=sys.stderr,
+        )
+        exit_code = 1
+    if exit_code:
+        sys.exit(exit_code)
 
 
 def _write_github_step_summary(
@@ -235,6 +273,11 @@ def _write_github_step_summary(
         f"| NASA Detections (24h / 7d) | `{st.get('detections_24h', 0):,}` / `{st.get('total_detections_7d', 0):,}` |",
         f"| Active Clusters / Live Forecasts | `{st.get('active_clusters_count', 0)}` / `{len(payload.get('live_forecasts', []) or [])}` |",
         f"| Verified Rounds (Voided Cloud) | `{st.get('verified_rounds_count', 0)}` (`{st.get('voided_cloud_rounds', 0)}`) |",
+        f"| Remote miner hits / misses | `{st.get('remote_hits', 0)}` / `{st.get('remote_misses', 0)}` |",
+        f"| Remote queries signed | `{st.get('remote_queries_signed')}` |",
+        f"| Zero remote miners answered | `{st.get('zero_remote_miners_answered')}` |",
+        f"| Discovery error | `{st.get('discovery_error') or 'none'}` |",
+        f"| Weight submission | `success={st.get('last_weights_success')}` (`{st.get('last_weights_error') or 'n/a'}`) |",
         f"| Supabase Upsert | `synced={supa_res.get('synced')}` ({table_str}) |",
         f"| Post-Sync Read-Back | `verified={v_ok}` (`auth={v_mode}`, `updated_at={v_ts}`, `live_rows={v_live}`) |",
     ]
