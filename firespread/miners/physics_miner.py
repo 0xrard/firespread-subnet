@@ -1,13 +1,15 @@
 """Miner 2: Rothermel-FFDI Anisotropic Wind, Upslope & Sentinel-2 Fuel Physics Model.
 
 Models 6-12h wildfire spread via:
-  - Compact radiative core (`sig_base=1.06 km`) with perimeter radiative shielding (`heat^0.85`)
-    and an exponential ember-spotting tail (`spot_heat^0.68`)
+  - Compact radiative core (`sig_base=1.06 km`) with dryness-responsive optical-depth shielding
+    (`h_cap * tanh(heat^0.85 / h_cap)`) so cool/humid multi-cell fronts saturate realistically
+    without dampening hot-dry front contrast, paired with an exponential ember-spotting tail
   - Saturated calm-to-active wind activation (`min(1, U/18)`) so calm fires decay realistically
     while severe gales never blow up ignition rates
-  - McArthur FFDI hot-dry gale onset (`U * eff_dry^2 > 4.0`): preserves broad flanking/backing
-    support under calm or humid winds, and activates aerodynamic head-fire drift & flank
-    narrowing when both wind speed and fuel dryness are high
+  - Wind-power FFDI advection (`(U/20)^3 * eff_dry^1.2`): stays calm on humid winds and
+    moderate hot-dry breezes (~14 km/h), activates aerodynamic head-fire drift & flank narrowing
+    under true bushfire winds (>= 20 km/h) with protected backing/flanking floors
+    (`sig_uw >= 0.74`, `sig_perp >= 0.81`), and zeroes drift when `w_mag <= 1e-6`
   - Anisotropic ellipse radiative-flux conservation (`(ref_area / ellipse_area)^0.80`) so
     downwind plume elongation concentrates energy forward rather than inflating total area
   - Open-Meteo VPD, 0-7cm soil moisture, active + 72h rain damping, T1 diurnal cycle,
@@ -103,36 +105,31 @@ class WindSlopePhysicsMiner(BaseFireMiner):
         wspd = max(0.0, float(wx.wind_speed_kmh))
         w_act = min(1.0, wspd / 18.0)
         w_mag = math.hypot(wx.ux, wx.uy)
-        # Keep a valid unit basis when wind is calm (w_mag==0) so (par, perp) never collapses to (0, 0)
-        dx_w = (wx.ux / w_mag) if w_mag > 1e-6 else 1.0
-        dy_w = (wx.uy / w_mag) if w_mag > 1e-6 else 0.0
-
-        # McArthur FFDI hot-dry gale onset (U * eff_dry^2):
-        # stays inactive on calm or humid winds (preventing upwind hollowing) and drives sharp
-        # aerodynamic head-fire drift & flank narrowing under severe hot-dry bushfire winds.
-        ffdi_idx = wspd * (max(eff_dry, 0.0) ** 2.0)
-        gale_ffdi = max(0.0, ffdi_idx - 4.0)
 
         sig_base = 1.06
-        drift = min(
-            0.85,
-            (0.00040 * (wspd ** 1.75) * (0.45 + 0.80 * eff_dry) + 0.110 * gale_ffdi) * h_adv,
-        )
-        sig_dw = (
-            sig_base
-            + 0.30 * min(1.8, wspd / 20.0) * (0.65 + 0.60 * eff_dry)
-            + 0.03 * min(6.0, gale_ffdi)
-        ) * h_diff
-        sig_uw = max(
-            0.60,
-            (sig_base - 0.04 - 0.005 * min(wspd, 18.0) - 0.090 * gale_ffdi) * h_diff,
-        )
-        sig_perp = max(
-            0.70,
-            (sig_base - 0.02 - 0.003 * min(wspd, 18.0) - 0.063 * gale_ffdi) * h_diff,
-        )
         if w_mag <= 1e-6:
+            # Keep a valid isotropic unit basis with zero advection drift when mean wind vector vanishes
+            dx_w = 1.0
+            dy_w = 0.0
+            drift = 0.0
             sig_dw = sig_uw = sig_perp = (sig_base - 0.02) * h_diff
+        else:
+            dx_w = wx.ux / w_mag
+            dy_w = wx.uy / w_mag
+            # Wind-power FFDI advection ((U/20)^3 * eff_dry^1.2):
+            # stays inactive on humid winds and moderate hot-dry breezes (~14 km/h, preventing
+            # upwind hollowing) while activating crisp head-fire drift & flank narrowing during
+            # true bushfire winds (>= 20 km/h) with protected backing/flanking floors.
+            q_ffdi = ((wspd / 20.0) ** 3.0) * (max(eff_dry, 0.0) ** 1.2)
+            q_gale = max(0.0, q_ffdi - 0.32)
+            drift = min(0.48, (0.26 * q_ffdi + 1.60 * q_gale) * h_adv)
+            sig_dw = (
+                sig_base
+                + 0.32 * min(1.8, wspd / 20.0) * (0.60 + 0.65 * eff_dry)
+                + 0.14 * min(1.5, q_gale)
+            ) * h_diff
+            sig_uw = max(0.74, (sig_base - 0.04 - 0.22 * q_ffdi - 1.40 * q_gale) * h_diff)
+            sig_perp = max(0.81, (sig_base - 0.02 - 0.14 * q_ffdi - 0.90 * q_gale) * h_diff)
 
         # Radiative flux conservation across anisotropic ellipse stretching
         ellipse_area = max(0.35, 0.5 * (sig_dw + sig_uw) * sig_perp)
@@ -173,12 +170,15 @@ class WindSlopePhysicsMiner(BaseFireMiner):
             t0_fuel = 1.0
             spot_fuel = 1.0
 
-        # Perimeter radiative shielding (interior cells behind the front add sub-linear heat)
-        # combined with an exponential spotting-ember tail
-        eff_heat = np.power(np.maximum(heat, 0.0), 0.85)
+        # Dryness-responsive optical-depth radiative shielding: preserves heat^0.85 flux on
+        # isolated & active hot-dry fronts while saturating multi-cell overlap in cool/humid
+        # fires so large damp fires never blow up perimeter ignition probabilities.
+        hp = np.power(np.maximum(heat, 0.0), 0.85)
+        h_cap = 1.5 + 4.0 * eff_dry
+        eff_heat = h_cap * np.tanh(hp / h_cap)
         eff_spot = np.power(np.maximum(spot_heat, 0.0), 0.68)
 
-        env_gain = (0.115 + 0.095 * eff_dry + 0.085 * w_act) * area_norm * (0.62 + 0.38 * rain_cap) * diur_mod
+        env_gain = (0.092 + 0.140 * eff_dry + 0.075 * w_act) * area_norm * (0.62 + 0.38 * rain_cap) * diur_mod
         spot_gain = (0.011 + 0.014 * eff_dry + 0.008 * w_act) * area_norm * (0.60 + 0.40 * rain_cap) * diur_mod
         spotting_floor = 0.0070 * (0.55 + 0.45 * rain_cap) * spot_fuel
         total_rate = fuel_recept * (env_gain * eff_heat + spot_gain * eff_spot)
@@ -186,7 +186,7 @@ class WindSlopePhysicsMiner(BaseFireMiner):
 
         h_decay = max(0.88, 1.0 - 0.04 * (h_ratio - 1.0))
         t0_p = (
-            (0.11 + 0.082 * np.log1p(heat) + 0.090 * eff_dry + 0.100 * w_act)
+            (0.100 + 0.080 * np.log1p(heat) + 0.092 * eff_dry + 0.095 * w_act)
             * (0.62 + 0.38 * rain_cap)
             * (1.0 + 0.09 * diur_t1)
             * h_decay

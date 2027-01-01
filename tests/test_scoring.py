@@ -250,3 +250,124 @@ def test_ml_miner_reset_clears_fitted_state_to_prior():
     assert miner.predict_grid(ch) == prior_grid
 
 
+def test_physics_miner_hot_dry_breeze_preserves_flank_support_and_downwind_order():
+    """Bug #1 regression: moderate hot-dry Outback breeze must not hollow upwind/flank cells."""
+    n = GRID_SIZE
+    g0 = [[0.0] * n for _ in range(n)]
+    g0[10][10] = 1.0
+    elev = [[45.0] * n for _ in range(n)]
+    # Boodarie-like hot-dry moderate breeze (14.3 km/h blowing NW: ux < 0, uy > 0)
+    wx = WeatherContext(
+        temp_c=37.2,
+        rh_pct=29.0,
+        wind_speed_kmh=14.3,
+        wind_to_deg=306.6,
+        ux=-11.48,
+        uy=8.53,
+        cloud_cover_pct=0.0,
+        precip_mm=0.0,
+        vpd_kpa=5.09,
+        soil_moisture=0.028,
+    )
+    ch = FireChallenge(
+        round_id="TEST-PHYS-BOODARIE",
+        cluster_id="AU-TEST-B",
+        region="Western Australia",
+        center_lat=-20.5,
+        center_lon=118.6,
+        t0_utc="2026-12-30T19:34:00Z",
+        horizon_hours=12.0,
+        grid_size=n,
+        cell_size_km=1.0,
+        fire_grid_t0=g0,
+        frp_grid_t0=[[50.0 if v > 0 else 0.0 for v in row] for row in g0],
+        elevation_grid=elev,
+        weather=wx,
+    )
+    p = np.asarray(WindSlopePhysicsMiner(2, "hk_phys").predict_grid(ch), dtype=float)
+
+    # 1 km South (upwind-flank) & East (upwind-flank) must stay realistic (never hollowed to ~1-2%)
+    assert p[9, 10] >= 0.08
+    assert p[10, 11] >= 0.08
+    # Downwind (NW: x=9, y=11) must still strictly exceed upwind (SE: x=11, y=9)
+    assert p[11, 9] > p[9, 11]
+
+
+def test_physics_miner_multicell_radiative_saturation_prevents_cool_humid_blowup():
+    """Bug #2 regression: Beer-Lambert shielding keeps large cool/humid fires calibrated."""
+    n = GRID_SIZE
+    g0 = [[0.0] * n for _ in range(n)]
+    for y in range(8, 12):
+        for x in range(8, 12):
+            g0[y][x] = 1.0  # 16 burning cells at T0
+    elev = [[100.0] * n for _ in range(n)]
+    wx = WeatherContext(
+        temp_c=20.0,
+        rh_pct=66.0,
+        wind_speed_kmh=14.0,
+        wind_to_deg=90.0,
+        ux=14.0,
+        uy=0.0,
+        cloud_cover_pct=15.0,
+        precip_mm=0.0,
+    )
+    ch = FireChallenge(
+        round_id="TEST-PHYS-MULTICELL",
+        cluster_id="AU-TEST-M",
+        region="Western Australia",
+        center_lat=-33.0,
+        center_lon=116.0,
+        t0_utc="2026-12-25T16:39:00Z",
+        horizon_hours=12.0,
+        grid_size=n,
+        cell_size_km=1.0,
+        fire_grid_t0=g0,
+        frp_grid_t0=[[40.0 if v > 0 else 0.0 for v in row] for row in g0],
+        elevation_grid=elev,
+        weather=wx,
+    )
+    p = np.asarray(WindSlopePhysicsMiner(2, "hk_phys").predict_grid(ch), dtype=float)
+    g0_arr = np.asarray(g0, dtype=float)
+    unburned = g0_arr <= 0.0
+    # Unburned perimeter around a cool/humid 16-cell fire must stay calibrated (never 40-50%)
+    assert float(np.max(p[unburned])) <= 0.30
+
+
+def test_physics_miner_zero_mean_wind_vector_has_zero_drift_symmetry():
+    """Bug #3 regression: ux=uy=0 must produce exact isotropic symmetry even if wind_speed_kmh > 0."""
+    n = GRID_SIZE
+    g0 = [[0.0] * n for _ in range(n)]
+    g0[10][10] = 1.0
+    elev = [[100.0] * n for _ in range(n)]
+    wx = WeatherContext(
+        temp_c=34.0,
+        rh_pct=20.0,
+        wind_speed_kmh=18.0,
+        wind_to_deg=0.0,
+        ux=0.0,
+        uy=0.0,
+        cloud_cover_pct=0.0,
+        precip_mm=0.0,
+    )
+    ch = FireChallenge(
+        round_id="TEST-PHYS-CALMVEC",
+        cluster_id="AU-TEST-C",
+        region="Northern Territory",
+        center_lat=-22.0,
+        center_lon=132.0,
+        t0_utc="2026-12-30T15:00:00Z",
+        horizon_hours=12.0,
+        grid_size=n,
+        cell_size_km=1.0,
+        fire_grid_t0=g0,
+        frp_grid_t0=[[50.0 if v > 0 else 0.0 for v in row] for row in g0],
+        elevation_grid=elev,
+        weather=wx,
+    )
+    p = np.asarray(WindSlopePhysicsMiner(2, "hk_phys").predict_grid(ch), dtype=float)
+    assert p[10, 11] == p[10, 9]
+    assert p[11, 10] == p[9, 10]
+    assert p[10, 11] == p[11, 10]
+
+
+

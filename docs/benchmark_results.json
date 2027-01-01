@@ -16,7 +16,18 @@
       "avg_log_loss": 0.18303,
       "avg_proper_loss": 0.13661,
       "pooled_skill_vs_climatology": 0.0217,
-      "normalized_weight": 0.1585
+      "normalized_weight": 0.1206
+    },
+    {
+      "uid": 2,
+      "miner_name": "RothermelWind-CA",
+      "model_family": "Rothermel-FFDI Anisotropic Plume, Terrain & Sentinel-2 Fuel Advection",
+      "rounds": 18,
+      "avg_brier": 0.05216,
+      "avg_log_loss": 0.1836,
+      "avg_proper_loss": 0.13724,
+      "pooled_skill_vs_climatology": 0.0259,
+      "normalized_weight": 0.5005
     },
     {
       "uid": 1,
@@ -27,18 +38,7 @@
       "avg_log_loss": 0.18472,
       "avg_proper_loss": 0.13817,
       "pooled_skill_vs_climatology": 0.0217,
-      "normalized_weight": 0.4938
-    },
-    {
-      "uid": 2,
-      "miner_name": "RothermelWind-CA",
-      "model_family": "Rothermel-FFDI Anisotropic Plume, Terrain & Sentinel-2 Fuel Advection",
-      "rounds": 18,
-      "avg_brier": 0.05225,
-      "avg_log_loss": 0.18662,
-      "avg_proper_loss": 0.13905,
-      "pooled_skill_vs_climatology": 0.0165,
-      "normalized_weight": 0.3477
+      "normalized_weight": 0.3789
     },
     {
       "uid": 4,
