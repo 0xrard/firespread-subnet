@@ -29,7 +29,15 @@ export async function loadFireSpreadData(): Promise<{
   if (url && anonKey) {
     try {
       const supabase = createClient(url, anonKey);
-      const [statusRes, lbRes, liveRes, liveRoundsRes] = await Promise.all([
+      const [
+        statusRes,
+        lbRes,
+        liveRes,
+        liveValidRes,
+        liveVoidedRes,
+        liveValidCountRes,
+        liveVoidedCountRes,
+      ] = await Promise.all([
         supabase.from("subnet_status").select("*").eq("id", 1).maybeSingle(),
         supabase.from("miner_leaderboard").select("*").order("normalized_weight", { ascending: false }),
         supabase.from("live_forecasts").select("payload").order("max_frp", { ascending: false }).limit(12),
@@ -37,29 +45,61 @@ export async function loadFireSpreadData(): Promise<{
           .from("verified_rounds")
           .select("payload")
           .like("round_id", "LIVE-%")
+          .eq("voided", false)
           .order("t1_utc", { ascending: false })
           .limit(24),
+        supabase
+          .from("verified_rounds")
+          .select("payload")
+          .like("round_id", "LIVE-%")
+          .eq("voided", true)
+          .order("t1_utc", { ascending: false })
+          .limit(6),
+        supabase
+          .from("verified_rounds")
+          .select("round_id", { count: "exact", head: true })
+          .like("round_id", "LIVE-%")
+          .eq("voided", false),
+        supabase
+          .from("verified_rounds")
+          .select("round_id", { count: "exact", head: true })
+          .like("round_id", "LIVE-%")
+          .eq("voided", true),
       ]);
 
       if (statusRes.data && liveRes.data && liveRes.data.length > 0) {
-        let rawRounds = (liveRoundsRes.data || []).map(
+        let rawValidRounds = (liveValidRes.data || []).map(
           (r: { payload: unknown }) => r.payload
         ) as VerifiedRound[];
-        // Cold-start fallback if fewer than 6 live pre_committed rounds exist yet
-        if (rawRounds.length < 6) {
+        const rawVoidedRounds = (liveVoidedRes.data || []).map(
+          (r: { payload: unknown }) => r.payload
+        ) as VerifiedRound[];
+
+        // Cold-start fallback if fewer than 6 live pre_committed non-void rounds exist yet
+        if (rawValidRounds.length < 6) {
           const fallbackRes = await supabase
             .from("verified_rounds")
             .select("payload")
+            .eq("voided", false)
             .order("t1_utc", { ascending: false })
             .limit(24);
-          rawRounds = [
-            ...rawRounds,
+          rawValidRounds = [
+            ...rawValidRounds,
             ...((fallbackRes.data || []).map((r: { payload: unknown }) => r.payload) as VerifiedRound[]),
           ];
         }
-        const verifiedRounds = dedupeVerifiedRounds(rawRounds).slice(0, 24);
-        const validRoundsCount = verifiedRounds.filter((r) => !r.voided).length;
-        const voidedRoundsCount = verifiedRounds.filter((r) => r.voided).length;
+
+        const dedupedValid = dedupeVerifiedRounds(rawValidRounds).slice(0, 24);
+        const dedupedVoided = dedupeVerifiedRounds(rawVoidedRounds).slice(0, 6);
+        const verifiedRounds = dedupeVerifiedRounds([...dedupedValid, ...dedupedVoided]);
+        const validRoundsCount = Math.max(
+          typeof liveValidCountRes.count === "number" ? liveValidCountRes.count : 0,
+          dedupedValid.length
+        );
+        const voidedRoundsCount = Math.max(
+          typeof liveVoidedCountRes.count === "number" ? liveVoidedCountRes.count : 0,
+          dedupedVoided.length
+        );
 
         const snapshot: FireSpreadSnapshot = {
           generated_at_utc: statusRes.data.updated_at,

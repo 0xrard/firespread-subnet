@@ -1097,7 +1097,7 @@ export default function FireSpreadDashboard() {
               </div>
               <div className="px-1">
                 <div className="text-xl font-bold text-emerald-300 sm:text-2xl">
-                  {nonVoidRounds.length}
+                  {Math.max(st.verified_rounds_count || 0, nonVoidRounds.length).toLocaleString()}
                 </div>
                 <div className="mt-0.5 text-xs text-zinc-400">NASA Checks</div>
               </div>
@@ -1134,8 +1134,13 @@ export default function FireSpreadDashboard() {
                   <div>
                     <span className="text-zinc-400">Cloud Safety: </span>
                     <span className="text-zinc-100">
-                      {snapshot.verified_rounds.length - nonVoidRounds.length} occluded{" "}
-                      {snapshot.verified_rounds.length - nonVoidRounds.length === 1 ? "round" : "rounds"} voided
+                      {(() => {
+                        const voidedTotal = Math.max(
+                          st.voided_cloud_rounds || 0,
+                          snapshot.verified_rounds.length - nonVoidRounds.length
+                        );
+                        return `${voidedTotal} occluded ${voidedTotal === 1 ? "round" : "rounds"} voided`;
+                      })()}
                     </span>
                   </div>
                 </div>
