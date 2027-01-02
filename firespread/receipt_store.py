@@ -55,6 +55,7 @@ class ValidatorReceiptStore:
         self.miner_round_counts: dict[int, int] = {}
         self.pooled_stats: dict[int, dict[str, float]] = {}
         self.uid_hotkeys: dict[int, str] = {}
+        self.weight_submission: dict[str, Any] = {}
         if self.state_path is not None:
             self.load()
 
@@ -141,6 +142,8 @@ class ValidatorReceiptStore:
             for k, v in raw.get("uid_hotkeys", {}).items()
             if str(v).strip()
         }
+        raw_submission = raw.get("weight_submission", {})
+        self.weight_submission = dict(raw_submission) if isinstance(raw_submission, dict) else {}
 
     def save(self) -> None:
         if self.state_path is None:
@@ -155,6 +158,7 @@ class ValidatorReceiptStore:
             "miner_round_counts": {str(k): v for k, v in self.miner_round_counts.items()},
             "pooled_stats": {str(k): v for k, v in self.pooled_stats.items()},
             "uid_hotkeys": {str(k): v for k, v in self.uid_hotkeys.items()},
+            "weight_submission": dict(self.weight_submission),
         }
         tmp = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")

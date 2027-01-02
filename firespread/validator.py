@@ -20,6 +20,16 @@ from pathlib import Path
 from typing import Any
 
 from firespread.chain import BittensorChainClient, WeightSubmissionResult, validate_axon_endpoint
+from firespread.weight_submit import (
+    DEFAULT_ACTIVITY_CUTOFF_BLOCKS,
+    DEFAULT_KEEPALIVE_BLOCKS,
+    DEFAULT_WEIGHTS_RATE_LIMIT_BLOCKS,
+    EXPECTED_TESTNET_VALIDATOR_UID,
+    public_weight_map,
+    resolve_expected_validator_hotkey,
+    should_submit_weights,
+    weights_changed,
+)
 from firespread.config import CELL_SIZE_KM, CLOUD_VOID_THRESHOLD_PCT, GRID_SIZE
 from firespread.data.firms import (
     FireCluster,
@@ -166,6 +176,7 @@ class FireSpreadValidator:
         self.remote_targets_queried: int = 0
         self.discovery_error: str | None = None
         self.last_weights_error: str | None = None
+        self.last_weight_submission: dict[str, Any] = dict(self.receipt_store.weight_submission)
         self.discover_metagraph_miners = discover_metagraph_miners
         for miner in self.miners:
             self._bind_uid_hotkey(int(miner.uid), str(miner.hotkey))
@@ -285,6 +296,7 @@ class FireSpreadValidator:
         self.receipt_store.miner_round_counts = dict(self.miner_round_counts)
         self.receipt_store.pooled_stats = {int(k): dict(v) for k, v in self.pooled_stats.items()}
         self.receipt_store.uid_hotkeys = dict(self.uid_hotkeys)
+        self.receipt_store.weight_submission = dict(self.last_weight_submission)
         self.receipt_store.save()
 
     def settle_pending_receipts(
@@ -419,6 +431,216 @@ class FireSpreadValidator:
         if marked_any or settled_out:
             self._sync_state_to_store()
         return settled_out
+
+    def _chain_call(self, name: str, default: Any = None, **kwargs: Any) -> Any:
+        if self.chain_client is None or not hasattr(self.chain_client, name):
+            return default
+        try:
+            return getattr(self.chain_client, name)(**kwargs)
+        except Exception:
+            return default
+
+    def _submit_cycle_weights(
+        self,
+        all_uids: list[int],
+        norm_weights: dict[int, float],
+        cur_block: int | None,
+    ) -> tuple[WeightSubmissionResult | None, dict[str, Any]]:
+        """Build the on-chain vector, apply the owner-UID fallback, and submit when due."""
+        meta = dict(self.last_weight_submission)
+        meta["last_skip_reason"] = None
+        meta["last_attempt_fallback"] = False
+        registered_hotkeys: dict[int, str] = {}
+        try:
+            mg = self.chain_client.get_metagraph_summary() if self.chain_client is not None else []
+            registered_hotkeys = {
+                int(row["uid"]): str(row.get("hotkey", "")).strip()
+                for row in mg
+            }
+        except Exception:
+            registered_hotkeys = {}
+
+        miner_uids: list[int] = []
+        miner_weights: list[float] = []
+        if registered_hotkeys:
+            for u in all_uids:
+                chain_hk = registered_hotkeys.get(u)
+                if chain_hk is None:
+                    continue
+                local_hk = str(self.remote_hotkeys.get(u) or self.uid_hotkeys.get(u) or "").strip()
+                if local_hk and chain_hk and local_hk != chain_hk:
+                    continue
+                miner_uids.append(u)
+                miner_weights.append(float(norm_weights.get(u, 0.0)))
+        else:
+            miner_uids = list(all_uids)
+            miner_weights = [float(norm_weights.get(u, 0.0)) for u in miner_uids]
+
+        fallback = False
+        fallback_reason = None
+        submit_uids = list(miner_uids)
+        submit_weights = list(miner_weights)
+        if (not submit_uids) or sum(max(0.0, w) for w in submit_weights) <= 1e-12:
+            fallback = True
+            owner = self._chain_call("get_owner_fallback_target", default=None)
+            if not isinstance(owner, dict) or owner.get("uid") is None:
+                # UID 0 is the FireSpread owner/validator on testnet 781; use it only if registered.
+                if 0 in registered_hotkeys or not registered_hotkeys:
+                    owner = {
+                        "uid": 0,
+                        "hotkey": registered_hotkeys.get(0, ""),
+                        "recycle_or_burn": "Burn",
+                        "min_allowed_weights": 1,
+                    }
+                else:
+                    self.last_weights_error = "All miner weights are zero and the subnet owner UID could not be resolved"
+                    fail = WeightSubmissionResult(
+                        success=False,
+                        mode="error",
+                        netuid=int(self.chain_client.netuid) if self.chain_client and self.chain_client.netuid is not None else -1,
+                        block=cur_block,
+                        extrinsic_id=None,
+                        message=self.last_weights_error,
+                        uids=[],
+                        weights=[],
+                    )
+                    meta.update(
+                        {
+                            "last_attempt_utc": datetime.now(timezone.utc).isoformat(),
+                            "last_success": False,
+                            "last_error": self.last_weights_error,
+                            "last_attempt_fallback": True,
+                        }
+                    )
+                    return fail, meta
+            owner_uid = int(owner["uid"])
+            recycle_or_burn = str(owner.get("recycle_or_burn") or "Burn")
+            fallback_reason = (
+                f"All miner weights were zero; submitted 100% weight to subnet owner UID {owner_uid} "
+                f"so miner emission is withheld and {recycle_or_burn.lower()}ed"
+            )
+            submit_uids = [owner_uid]
+            submit_weights = [1.0]
+            min_allowed = int(owner.get("min_allowed_weights") or 1)
+            if min_allowed > 1 and owner_uid != EXPECTED_TESTNET_VALIDATOR_UID:
+                self.last_weights_error = (
+                    f"Owner UID fallback is invalid because min_allowed_weights={min_allowed} "
+                    "and the owner UID is not the submitting validator"
+                )
+                fail = WeightSubmissionResult(
+                    success=False,
+                    mode="error",
+                    netuid=int(self.chain_client.netuid) if self.chain_client and self.chain_client.netuid is not None else -1,
+                    block=cur_block,
+                    extrinsic_id=None,
+                    message=self.last_weights_error,
+                    uids=submit_uids,
+                    weights=submit_weights,
+                )
+                meta.update(
+                    {
+                        "last_attempt_utc": datetime.now(timezone.utc).isoformat(),
+                        "last_success": False,
+                        "last_error": self.last_weights_error,
+                        "last_attempt_fallback": True,
+                        "last_fallback_reason": fallback_reason,
+                    }
+                )
+                return fail, meta
+
+        timing = self._chain_call("get_weight_timing", default={}, uid=EXPECTED_TESTNET_VALIDATOR_UID) or {}
+        prev_uids = meta.get("last_success_uids") if isinstance(meta.get("last_success_uids"), list) else None
+        prev_weights = meta.get("last_success_weights_list") if isinstance(meta.get("last_success_weights_list"), list) else None
+        changed = weights_changed(prev_uids, prev_weights, submit_uids, submit_weights)
+        should_submit, reason = should_submit_weights(
+            weights_changed_since_last=changed,
+            last_success=meta.get("last_success") if "last_success" in meta else None,
+            blocks_since_last_update=timing.get("blocks_since_last_update"),
+            rate_limit_blocks=int(timing.get("weights_rate_limit") or DEFAULT_WEIGHTS_RATE_LIMIT_BLOCKS),
+            keepalive_blocks=DEFAULT_KEEPALIVE_BLOCKS,
+            activity_cutoff_blocks=int(timing.get("activity_cutoff") or DEFAULT_ACTIVITY_CUTOFF_BLOCKS),
+        )
+        meta["last_attempt_fallback"] = fallback
+        meta["last_fallback_reason"] = fallback_reason
+        meta["last_decision_reason"] = reason
+        if not should_submit:
+            meta["last_skip_reason"] = reason
+            return None, meta
+
+        if self.chain_client is not None and hasattr(self.chain_client, "verify_validator_hotkey"):
+            expected = resolve_expected_validator_hotkey()
+            try:
+                self.chain_client.verify_validator_hotkey(
+                    expected_ss58=expected,
+                    uid=EXPECTED_TESTNET_VALIDATOR_UID,
+                )
+            except Exception as exc:
+                self.last_weights_error = f"{type(exc).__name__}: {exc}"
+                fail = WeightSubmissionResult(
+                    success=False,
+                    mode="error",
+                    netuid=int(self.chain_client.netuid),
+                    block=cur_block,
+                    extrinsic_id=None,
+                    message=self.last_weights_error,
+                    uids=submit_uids,
+                    weights=submit_weights,
+                )
+                meta.update(
+                    {
+                        "last_attempt_utc": datetime.now(timezone.utc).isoformat(),
+                        "last_success": False,
+                        "last_error": self.last_weights_error,
+                    }
+                )
+                return fail, meta
+
+        try:
+            tx_result = self.chain_client.submit_weights(uids=submit_uids, weights=submit_weights)
+        except Exception as exc:
+            self.last_weights_error = f"{type(exc).__name__}: {exc}"
+            tx_result = WeightSubmissionResult(
+                success=False,
+                mode="error",
+                netuid=int(self.chain_client.netuid),
+                block=cur_block,
+                extrinsic_id=None,
+                message=self.last_weights_error,
+                uids=submit_uids,
+                weights=submit_weights,
+            )
+        if tx_result is not None and not tx_result.success:
+            self.last_weights_error = self.last_weights_error or tx_result.message
+        meta.update(
+            {
+                "last_attempt_utc": datetime.now(timezone.utc).isoformat(),
+                "last_attempt_block": tx_result.block if tx_result is not None else cur_block,
+                "last_attempt_mode": tx_result.mode if tx_result is not None else None,
+                "last_success": bool(tx_result.success) if tx_result is not None else False,
+                "last_error": None if tx_result is not None and tx_result.success else (self.last_weights_error or (tx_result.message if tx_result else None)),
+                "last_submitted_uids": list(submit_uids),
+                "last_submitted_weights_list": [float(w) for w in submit_weights],
+                "last_submitted_weights": public_weight_map(submit_uids, submit_weights),
+                "last_attempt_fallback": fallback,
+                "last_fallback_reason": fallback_reason,
+            }
+        )
+        if tx_result is not None and tx_result.success:
+            meta.update(
+                {
+                    "last_success_tx": tx_result.extrinsic_id,
+                    "last_success_mode": tx_result.mode,
+                    "last_success_block": tx_result.block,
+                    "last_success_uids": list(submit_uids),
+                    "last_success_weights_list": [float(w) for w in submit_weights],
+                    "last_success_weights": public_weight_map(submit_uids, submit_weights),
+                    "last_success_fallback": fallback,
+                    "last_success": True,
+                    "last_error": None,
+                }
+            )
+            self.last_weights_error = None
+        return tx_result, meta
 
     def run_live_cycle(
         self,
@@ -739,53 +961,19 @@ class FireSpreadValidator:
 
         # 3. Optional live Testnet weight submission (only when explicitly enabled by owner)
         tx_result: WeightSubmissionResult | None = None
+        submission_meta: dict[str, Any] = dict(self.last_weight_submission)
         if submit_on_chain and self.chain_client is not None and self.chain_client.netuid is not None:
-            registered_hotkeys: dict[int, str] = {}
-            try:
-                mg = self.chain_client.get_metagraph_summary()
-                registered_hotkeys = {
-                    int(row["uid"]): str(row.get("hotkey", "")).strip()
-                    for row in mg
-                }
-            except Exception:
-                registered_hotkeys = {}
-            if registered_hotkeys:
-                uids = []
-                weights = []
-                for u in all_uids:
-                    chain_hk = registered_hotkeys.get(u)
-                    if chain_hk is None:
-                        continue
-                    local_hk = str(self.remote_hotkeys.get(u) or self.uid_hotkeys.get(u) or "").strip()
-                    # Drop UIDs whose registered hotkey no longer matches the scored identity.
-                    if local_hk and chain_hk and local_hk != chain_hk:
-                        continue
-                    uids.append(u)
-                    weights.append(norm_weights[u])
-            else:
-                uids = list(all_uids)
-                weights = [norm_weights[u] for u in uids]
-            if uids and sum(weights) > 1e-12:
-                try:
-                    tx_result = self.chain_client.submit_weights(uids=uids, weights=weights)
-                except Exception as exc:
-                    self.last_weights_error = f"{type(exc).__name__}: {exc}"
-                    tx_result = WeightSubmissionResult(
-                        success=False,
-                        mode="error",
-                        netuid=int(self.chain_client.netuid),
-                        block=cur_block,
-                        extrinsic_id=None,
-                        message=self.last_weights_error,
-                        uids=uids,
-                        weights=weights,
-                    )
-                if tx_result is not None and not tx_result.success:
-                    self.last_weights_error = self.last_weights_error or tx_result.message
-                # §3 #13: Attach set_weights_tx ONLY to a genuine pre_committed round settled in this cycle
-                pre_committed_rounds = [r for r in verified_rounds if r.settlement_mode == "pre_committed"]
-                if pre_committed_rounds and tx_result is not None and tx_result.extrinsic_id:
-                    pre_committed_rounds[-1].set_weights_tx = tx_result.extrinsic_id
+            tx_result, submission_meta = self._submit_cycle_weights(
+                all_uids=all_uids,
+                norm_weights=norm_weights,
+                cur_block=cur_block,
+            )
+            self.last_weight_submission = dict(submission_meta)
+            self._sync_state_to_store()
+            # §3 #13: Attach set_weights_tx ONLY to a genuine pre_committed round settled in this cycle
+            pre_committed_rounds = [r for r in verified_rounds if r.settlement_mode == "pre_committed"]
+            if pre_committed_rounds and tx_result is not None and tx_result.extrinsic_id:
+                pre_committed_rounds[-1].set_weights_tx = tx_result.extrinsic_id
 
         # 4. Generate LIVE 12-hour forward forecasts and persist PRE-OUTCOME RECEIPTS for future settlement (B-01!)
         live_forecasts: list[dict[str, Any]] = []
@@ -1030,8 +1218,30 @@ class FireSpreadValidator:
                 "network": self.chain_client.network if self.chain_client else "test",
                 "netuid": self.chain_client.netuid if self.chain_client else None,
                 "current_block": cur_block,
-                "last_weights_tx": tx_result.extrinsic_id if tx_result else None,
-                "last_weights_mode": tx_result.mode if tx_result else "pending_testnet_slot",
+                "last_weights_tx": (
+                    tx_result.extrinsic_id
+                    if tx_result is not None and tx_result.extrinsic_id
+                    else submission_meta.get("last_success_tx")
+                ),
+                "last_weights_mode": (
+                    tx_result.mode
+                    if tx_result is not None
+                    else str(submission_meta.get("last_success_mode") or "pending_testnet_slot")
+                ),
+                "last_weights_block": (
+                    tx_result.block
+                    if tx_result is not None and tx_result.block is not None
+                    else submission_meta.get("last_success_block")
+                ),
+                "last_weights_fallback": bool(
+                    submission_meta.get("last_attempt_fallback")
+                    if tx_result is not None
+                    else submission_meta.get("last_success_fallback")
+                ),
+                "last_weights_fallback_reason": submission_meta.get("last_fallback_reason"),
+                "last_submitted_weights": submission_meta.get("last_submitted_weights")
+                or submission_meta.get("last_success_weights"),
+                "weights_submission_skipped_reason": submission_meta.get("last_skip_reason"),
                 "total_detections_7d": len(detections),
                 "detections_24h": len(det_24h),
                 "latest_satellite_utc": format_utc_z(latest_det_dt),
@@ -1044,7 +1254,12 @@ class FireSpreadValidator:
                 "zero_remote_miners_answered": bool(self.remote_targets_queried > 0 and self.remote_hits == 0),
                 "remote_queries_signed": self.network_client.validator_keypair is not None,
                 "discovery_error": self.discovery_error,
-                "last_weights_success": None if tx_result is None else bool(tx_result.success),
+                "last_weights_success": (
+                    None
+                    if tx_result is None
+                    else bool(tx_result.success)
+                ),
+                "last_weights_attempted": tx_result is not None,
                 "last_weights_error": self.last_weights_error,
                 "pending_receipt_rounds": len(self.receipt_store.pending_rounds),
             },

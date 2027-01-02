@@ -7,6 +7,9 @@ on:
     - cron: "17 */2 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: firespread-live-sync
   cancel-in-progress: false
@@ -14,7 +17,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -51,6 +54,11 @@ jobs:
           # Dedicated request-signing secret. This is NOT the weight-submitting validator hotkey.
           FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC: ${{ secrets.FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC }}
           FIRESPREAD_VALIDATOR_SIGNING_URI: ${{ secrets.FIRESPREAD_VALIDATOR_SIGNING_URI }}
+          # Weight-submission hotkey is injected only on the default branch. Forks, PRs, and
+          # other branches never receive this secret. Empty until the owner creates it.
+          FIRESPREAD_TESTNET_VALIDATOR_HOTKEY: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && secrets.FIRESPREAD_TESTNET_VALIDATOR_HOTKEY || '' }}
+          BITTENSOR_NETWORK: test
+          FIRESPREAD_NETUID: "781"
         run: |
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
             echo "::error::SUPABASE_SERVICE_KEY secret is not configured in GitHub Repo Settings -> Secrets and variables -> Actions. Failing fast to prevent false-green sync."
@@ -64,7 +72,20 @@ jobs:
             echo "Dedicated CI request-signing key is configured; discovering and querying remote miners."
             extra_args+=(--discover-axons --fail-on-zero-remote-miners)
           else
-            echo "::warning::No FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC/URI secret is configured. CI will not query external miners (fail-closed miners reject unsigned requests). This run uses local reference miners only and still syncs NASA FIRMS + Supabase. Wallet hotkeys stay out of CI; --submit remains OFF."
+            echo "::warning::No FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC/URI secret is configured. CI will not query external miners (fail-closed miners reject unsigned requests). This run uses local reference miners only and still syncs NASA FIRMS + Supabase. The request-signing key stays separate from the weight-submitting validator hotkey."
             extra_args+=(--no-discover-axons)
           fi
+          default_branch="${{ github.event.repository.default_branch }}"
+          if [ "$GITHUB_REF" = "refs/heads/${default_branch}" ] && [ -n "$FIRESPREAD_TESTNET_VALIDATOR_HOTKEY" ]; then
+            echo "Default-branch run with FIRESPREAD_TESTNET_VALIDATOR_HOTKEY configured; submitting latest testnet weights."
+            extra_args+=(--submit)
+          else
+            echo "Weight submission is OFF for this run (secret missing or not on the default branch)."
+          fi
           python scripts/run_live_cycle.py "${extra_args[@]}"
+
+      - name: Delete temporary weight-submission wallet
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP}"/firespread-weight-wallet-* /tmp/firespread-weight-wallet-*
+          echo "Temporary weight-submission wallet directories removed."

@@ -25,7 +25,7 @@ Wildfire dynamics vary dramatically by local fuel, slope, wind shifts, and atmos
 - Validators persist **cryptographically verified pre-outcome commitment receipts** before the forecast deadline and settle predictions against **unforgeable physical reality** (the next NASA VIIRS satellite overpass in the 5–16 hour matching window for a 6–12 hour target horizon) — **zero subjective LLM-as-a-judge**.
 - The public receives a **robust reputation-weighted consensus forecast** where lazy, Sybil, or adversarial miners are automatically isolated.
 
-*(Current hackathon stage disclosure: NetUID 781 runs 4 solo-operated reference miners `UIDs 1–4`. The scheduled GitHub Actions workflow never loads the weight-submitting validator wallet and never passes `--submit`. CI queries remote miners only when the dedicated request-signing secret `FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC` or `FIRESPREAD_VALIDATOR_SIGNING_URI` is configured; miners must allowlist that CI hotkey in addition to validator-permit hotkeys. Without that secret, CI skips axon discovery and scores the local reference miners so unsigned requests cannot silently replace them. On-chain `CommitWeights` is triggered explicitly from the owner's validator host.)*
+*(Current hackathon stage disclosure: NetUID 781 runs 4 solo-operated reference miners `UIDs 1–4`. CI queries remote miners only when the dedicated request-signing secret `FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC` or `FIRESPREAD_VALIDATOR_SIGNING_URI` is configured; miners must allowlist that CI hotkey in addition to validator-permit hotkeys. Without that secret, CI skips axon discovery and scores the local reference miners so unsigned requests cannot silently replace them. On-chain weights are submitted automatically from the default-branch GitHub Actions workflow once the owner creates the separate secret `FIRESPREAD_TESTNET_VALIDATOR_HOTKEY`. Until that secret exists, CI does not submit weights. See [docs/WEIGHTS.md](docs/WEIGHTS.md).)*
 
 ---
 
@@ -57,6 +57,7 @@ firespread/
 │   ├── receipt_store.py    # Atomic persistent pre-outcome ReceiptStore with sr25519 sig, event-key & round_id idempotency
 │   ├── scoring.py          # 4-bin walk-forward climatology, linear pooled proper scoring, 5-channel anti-Sybil, n_eff-shrunk median consensus
 │   ├── chain.py            # Bittensor v11 SDK client (CommitWeights / SetWeights / ServeAxon / Metagraph excluding UID 0 + SSRF guard)
+│   ├── weight_submit.py    # Testnet-only hotkey secret loading, temp wallet lifecycle, rate-limit/keepalive policy
 │   ├── network.py          # Two-way bound sr25519 auth (fail-closed), IP-pinned anti-DNS-rebinding client, monotonic arrival, 4.0s timeout
 │   ├── miner_server.py     # Hardened FastAPI miner node (pure ASGI streaming 256 KB cap -> 413, 21x21 validation, rate limit, fail-closed auth)
 │   ├── storage.py          # Supabase REST sync (safe cluster_id prune + strict status check + read-back verification) + strict allow_nan=False snapshot export
@@ -72,6 +73,7 @@ firespread/
 ├── docs/
 │   ├── PITCH.md            # 1-page Pitch, Business Model & Go-To-Market brief (HackQuest rubric)
 │   ├── TESTNET.md          # Verifiable Bittensor Testnet NetUID 781 deployment receipt (UIDs 0-4)
+│   ├── WEIGHTS.md          # Automatic testnet weight submission, owner-UID fallback, and secret setup
 │   ├── MINING.md           # External miner onboarding, firespread/v2 wire contract & local dev flags
 │   ├── benchmark_results.json   # Exact reproducible output of scripts/reproduce_benchmark.py (2026-12-25T18:43:18Z snapshot)
 │   └── adversarial_results.json # Illustrative output of scripts/adversarial_sim.py
@@ -128,7 +130,7 @@ npm run dev
    python scripts/register_testnet_subnet.py
    ```
 3. Paste `supabase/schema.sql` into your Supabase SQL Editor (idempotent, read-only public RLS).
-4. Run validator cycles on Testnet (`--discover-axons` is enabled by default; add `--submit` explicitly from your validator wallet host when submitting on-chain weights):
+4. Run validator cycles on Testnet (`--discover-axons` is enabled by default). Local `--submit` still uses the host wallet. GitHub Actions submits automatically after `FIRESPREAD_TESTNET_VALIDATOR_HOTKEY` is created; see [docs/WEIGHTS.md](docs/WEIGHTS.md).
    ```bash
    python scripts/run_live_cycle.py --submit
    ```
@@ -138,9 +140,10 @@ npm run dev
 The workflow in `.github/workflows/sync-live-fires.yml` runs about every two hours and:
 - Restores cached DEM/geocode files and `data/validator_state.json`, then restores that state from the private Supabase backup if the local file is missing.
 - Aborts if a configured Supabase restore fails for a transient reason, or if local state is corrupt and cannot be recovered. It does **not** start empty and overwrite a good remote backup.
-- Signs miner HTTP requests only when `FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC` or `FIRESPREAD_VALIDATOR_SIGNING_URI` is set. That request-signing key is separate from the weight-submitting validator hotkey, which stays out of CI.
+- Signs miner HTTP requests only when `FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC` or `FIRESPREAD_VALIDATOR_SIGNING_URI` is set. That request-signing key is separate from the weight-submitting validator hotkey.
 - Discovers and queries remote axons only when that signing secret is present. If remote miners are queried and none answer, the published snapshot sets `zero_remote_miners_answered=true` and the job exits nonzero.
-- Without the signing secret, CI skips remote discovery, keeps the local reference miners, syncs NASA FIRMS / weather / Supabase, and leaves `--submit` OFF.
-- Never submits on-chain weights.
+- Without the signing secret, CI skips remote discovery, keeps the local reference miners, and still syncs NASA FIRMS / weather / Supabase.
+- On the default branch, if `FIRESPREAD_TESTNET_VALIDATOR_HOTKEY` is configured, the same cycle submits the latest testnet weights. The hotkey is loaded into a temporary wallet, checked against registered UID 0, and deleted afterwards. If every miner score is zero, the validator submits the owner-UID fallback instead of leaving stale weights on chain. See [docs/WEIGHTS.md](docs/WEIGHTS.md).
+- Before that weight secret exists, CI does not submit weights and does not fail for the missing secret.
 
 Do **not** run the Docker Compose validator loop against the same Supabase project as this GitHub workflow. The two schedulers keep separate local state and can overwrite each other's remote `validator_state` and live snapshot. Compose also leaves `--submit` OFF unless you add it explicitly, and the compose miner binds `0.0.0.0` and requires `FIRESPREAD_ALLOWED_VALIDATORS` (or a reachable metagraph allowlist) instead of an ephemeral fail-closed key.
