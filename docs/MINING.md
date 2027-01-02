@@ -2,7 +2,25 @@
 
 FireSpread is a Bittensor wildfire forecasting subnet where miners produce **6–12 hour target wildfire spread probability grids** (`21×21` cells at `1 km` resolution) and are scored automatically against real **NASA FIRMS VIIRS (NOAA-20 & NOAA-21) + MODIS-Aqua** polar satellite overpasses (5–16 hour actual overpass matching window).
 
-*(Stage note: NetUID `781` currently runs 4 solo reference miners `UIDs 1–4`. Dynamic metagraph discovery `--discover-axons` is enabled by default on a validator host that has a request-signing key. The scheduled CI sync queries remote axons only when the dedicated CI signing secret is configured; otherwise it scores local reference miners. Fail-closed two-way `sr25519` authentication is implemented and tested; external testnet onboarding is open.)*
+*(Stage note: NetUID `781` currently runs 4 solo reference miners `UIDs 1–4`. The only live validator is the scheduled GitHub Actions sync in [`.github/workflows/sync-live-fires.yml`](../.github/workflows/sync-live-fires.yml). That job queries remote miners only when the dedicated CI request-signing secret is configured. **That secret is not configured yet**, and the CI request-signing ss58 has not been published. Until the owner configures the key and publishes its ss58 below, external miners can register and serve an axon, but they are **not scored**. Fail-closed two-way `sr25519` authentication is implemented and tested.)*
+
+### Current scoring status
+
+- **When external miners get scored:** after the owner sets GitHub secret `FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC`, `FIRESPREAD_VALIDATOR_SIGNING_URI`, or `FIRESPREAD_VALIDATOR_SIGNING_SEED`, and publishes the resulting ss58 in the placeholder below. CI then discovers metagraph axons, signs `POST /v1/forecast`, and scores valid signed responses.
+- **Before that:** CI skips remote discovery (`--no-discover-axons`) and scores only the local reference miners. A registered external miner is not queried, so it does not appear on the live leaderboard and earns no live weight.
+- **After scoring is enabled:** if your endpoint is offline, times out, returns `HTTP 401` (unsigned or not allowlisted), or returns an invalid signature/grid, the round records `source="missing"` with `0.0` score and `0.0` round weight. There is no silent local fallback.
+
+### CI request-signing hotkey (allowlist this): `TBA`
+
+Do **not** invent or guess an address. The owner will replace `TBA` with the ss58 of the dedicated CI request-signing key. That key is separate from the weight-submitting validator hotkey (`UID 0`, `5H6NXwsc9bQ7V5cmQH56ckxwkAnVd9vNNJ7RCYEx6782x2u9`) and is **not** discovered from validator permits.
+
+When the ss58 is published, include it in the miner allowlist:
+
+```bash
+python scripts/run_miner.py ... --allowed-validators <VALIDATOR_PERMIT_SS58>,<CI_SS58>
+# or
+export FIRESPREAD_ALLOWED_VALIDATORS=<VALIDATOR_PERMIT_SS58>,<CI_SS58>
+```
 
 ---
 
@@ -66,11 +84,12 @@ python scripts/run_live_cycle.py --no-discover-axons --miner-endpoints "2=http:/
    ```bash
    btcli wallet create --wallet.name my_miner --wallet.hotkey default
    ```
-2. **Register on Testnet NetUID `781`:**
+2. **Fund the coldkey with testnet TAO.** Registration burns test TAO. Official Bittensor docs state the chain `faucet` extrinsic is disabled on testnet (`FaucetDisabled`); it works only on local development chains: [FaucetDisabled](https://www.bittensor.com/docs/errors/chain/FaucetDisabled). The official Opentensor subnet template says to request testnet TAO from the [Bittensor Discord](https://discord.gg/qasY3HA9F9) ([running_on_testnet.md](https://github.com/opentensor/bittensor-subnet-template/blob/main/docs/running_on_testnet.md)). A currently operating community faucet, not run by Bittensor or FireSpread, is [taoswap.org/testnet-faucet](https://taoswap.org/testnet-faucet). Never send a seed, mnemonic, or wallet file.
+3. **Register on Testnet NetUID `781`:**
    ```bash
    btcli subnet register --netuid 781 --network test --wallet.name my_miner --wallet.hotkey default
    ```
-3. **Launch your hardened HTTP miner (fail-closed validator `sr25519` authentication is ON by default) and advertise your public Axon (`bt.ServeAxon`):**
+4. **Launch your hardened HTTP miner (fail-closed validator `sr25519` authentication is ON by default) and advertise your public Axon (`bt.ServeAxon`):**
    ```bash
    python scripts/run_miner.py \
      --model physics \
@@ -83,8 +102,8 @@ python scripts/run_live_cycle.py --no-discover-axons --miner-endpoints "2=http:/
      --serve-axon \
      --external-ip <YOUR_PUBLIC_IPV4>
    ```
-   *(Optionally pass `--allowed-validators <SS58_1>,<SS58_2>`; otherwise the miner auto-loads validator-permit hotkeys from the metagraph and fails closed with `HTTP 401` if discovery fails. If GitHub Actions CI is configured with the dedicated request-signing secret `FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC` / `FIRESPREAD_VALIDATOR_SIGNING_URI`, also allowlist that CI hotkey: it is separate from the weight-submitting validator hotkey and is not discovered from validator permits. Private/loopback/link-local/CGNAT IPs, out-of-range ports, and hostnames resolving to any private IP are rejected by validator SSRF checks.)*
-4. **Validators dynamically discover your Axon** from the NetUID `781` metagraph (`--discover-axons`, default ON; validator UID `0` excluded), send signed `FireChallenge` requests, persist your signed pre-outcome receipt before the deadline, and score your forecast against the next NASA VIIRS overpass. If your endpoint is offline or returns an invalid signature/grid, you are recorded as `source="missing"` with `0.0` score and `0.0` round weight (zero silent local fallback).
+   *(If `--allowed-validators` / `FIRESPREAD_ALLOWED_VALIDATORS` is omitted, the miner auto-loads validator-permit hotkeys from the metagraph and fails closed with `HTTP 401` if discovery fails. Once the CI request-signing ss58 is published above, add it explicitly: permit discovery will not include it. Until that ss58 is published, CI is not querying external miners. Private/loopback/link-local/CGNAT IPs, out-of-range ports, and hostnames resolving to any private IP are rejected by validator SSRF checks.)*
+5. **After CI signing is enabled, the scheduled validator discovers your Axon** from the NetUID `781` metagraph (`--discover-axons`; validator UID `0` excluded), sends signed `FireChallenge` requests, persists your signed pre-outcome receipt before the deadline, and scores your forecast against the next NASA VIIRS overpass. If your endpoint is offline, unsigned, or returns an invalid signature/grid, you are recorded as `source="missing"` with `0.0` score and `0.0` round weight (zero silent local fallback).
 
 ---
 
@@ -133,4 +152,12 @@ Then pass your instance directly into `create_miner_app(miner=MyCustomFireModel(
 - **Calibrate probabilities honestly (pooled horizon):** Scored with undiscounted linear pooled `0.60 × Brier + 0.40 × (LogLoss / ln 2)` over burnable land cells within `<= 5 km` ROI. The **multi-round pooled horizon** is the official optimality horizon (`E[gated]` of extreme `0.0001`/`0.99` gambling is `<= honest` pooled).
 - **Beat the 4-bin radial climatology baseline:** Must beat the walk-forward equal-round 4-bin radial baseline (`0`, `1.5`, `3.0`, `5.0 km`) by `>= +1%` pooled skill (2-constant persistence, uniform guesses, and ocean-only tricks earn `0.0`; a pure distance-only table is snapshot-dependent — `+0.039` pooled on the older 17-round snapshot, `-0.011` on the current 18-round snapshot — so do not rely on distance alone).
 - **Don't copy or Sybil:** Continuous cliff-free 5-channel cluster sharing penalizes exact simultaneous clones quadratically (`1 / k²`) and scales noisy, smooth-noise, and shrink-to-mean coalitions by `1 / cluster_mass^1.15` (exact/shrink/i.i.d. coalition totals near `~0.85–1.0`; a measured `k=4` smooth-noise total of `0.988` after Round 4 (amplitude `0.15`: `1.263`) — see README measured limitations). Late identical arrivals (`> 200 ms` by validator monotonic arrival time) receive a smoothly smaller cluster share rather than a hard `0.0` cliff, while originators keep `1.0×` credit.
-- **Complete probation & stay consistent:** New UIDs complete a mandatory **4-round probation** (`weight = 0` during rounds 1–3, entering full scoring at round 4) followed by a 4-round ramp—blocking identity-reset farming (`0/17`) while delaying honest onboarding by only 3 rounds. Abrupt collapse to flat/uniform garbage immediately cuts banked EMA; missed non-void rounds decay EMA by `0.90×`; cloud-voided rounds freeze EMA unchanged.
+- **Complete probation & stay consistent:** New UIDs complete a mandatory **4-round probation** (`NEWCOMER_PROBATION_ROUNDS = 4`: `weight = 0` during rounds 1–3, entering scoring at round 4) followed by a 4-round ramp (`NEWCOMER_RAMP_ROUNDS = 4`: round 4 pays `0.25×`, then `0.50×`, `0.75×`, `1.00×`). Weight is the normalized EMA (`EMA_ALPHA = 0.25`) of gated pooled skill. You must beat the walk-forward 4-bin climatology baseline by `MIN_SKILL_GATE = 0.01` (`+1%`) pooled skill. Abrupt collapse to flat/uniform garbage immediately cuts banked EMA; missed non-void rounds decay EMA by `EMA_ABSENT_DECAY = 0.90`; cloud-voided rounds freeze EMA unchanged.
+
+---
+
+## 7. Round schedule, voids, and checking your score
+
+- **Schedule:** the live validator is the GitHub Actions cron `17 */2 * * *` (minute 17 of every even UTC hour: `00:17`, `02:17`, …). GitHub may delay or skip scheduled runs. Live challenges use a **`12.0` hour** target horizon. Settlement uses the first NASA VIIRS/MODIS overpass **5–16 hours** after `t0`. Forecasts must be committed before `t0 + horizon − 30 minutes`.
+- **Cloud-voided rounds:** a round is voided when max Open-Meteo cloud cover in `T1 ± 1 hour` is **`> 85%`** (`CLOUD_VOID_THRESHOLD_PCT = 85.0`), when cloud data is `unknown`, when the burnable ROI is empty, or when there is zero thermal delta. Voided rounds freeze prior EMA scores.
+- **Dashboard:** open [https://firespread-subnet-agjc.vercel.app](https://firespread-subnet-agjc.vercel.app) and the **AI Network** tab. The **`% vs static`** figure is `avg_skill_vs_static`: pooled skill versus the walk-forward 4-bin climatology baseline. Weight stays `0%` during probation (`rounds 1–3`) and while pooled skill is below the `+1%` gate. Until CI signing is enabled, external UIDs will not appear there.

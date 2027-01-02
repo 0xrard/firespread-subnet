@@ -9,6 +9,7 @@
 **Hackathon:** 2026 Bittensor Global Hackathon (Track 1: Build a Subnet)  
 **Live Bittensor Testnet NetUID:** **`781`** (`SetSubnetIdentity = True`, `StartCall = True`, 5 live neurons UIDs `0–4`, multi-UID `CommitWeights` extrinsic: **`8740022-0007`** — see [docs/TESTNET.md](docs/TESTNET.md))  
 **Live Zero-Wallet Demo (30-Second Judge Walkthrough):** https://firespread-subnet-agjc.vercel.app/  
+**Miner onboarding:** [docs/MINING.md](docs/MINING.md) · **Contributing:** [CONTRIBUTING.md](CONTRIBUTING.md) · **Security:** [SECURITY.md](SECURITY.md)  
 **Pitch & Go-To-Market Brief:** [docs/PITCH.md](docs/PITCH.md)  
 **Phase-1 Active Season Launch Region:** Australia (Mainland + Tasmania — global coordinate-agnostic protocol)  
 **Data Sources (100% Open & Keyless):** NASA LANCE FIRMS VIIRS 375m (`NOAA-20` + `NOAA-21`) + MODIS-Aqua 1km, Open-Meteo Weather (incl. VPD & 0–7cm soil moisture) + 90m Copernicus DEM Elevation, and Esri/Impact Observatory Sentinel-2 10m Land Cover fuel grid.
@@ -74,6 +75,8 @@ firespread/
 │   ├── MINING.md           # External miner onboarding, firespread/v2 wire contract & local dev flags
 │   ├── benchmark_results.json   # Exact reproducible output of scripts/reproduce_benchmark.py (2026-12-25T18:43:18Z snapshot)
 │   └── adversarial_results.json # Illustrative output of scripts/adversarial_sim.py
+├── CONTRIBUTING.md         # Fork-based PR workflow, local tests, public vs private bug reports
+├── SECURITY.md             # Private vulnerability and incentive-exploit reporting
 ├── tests/
 │   ├── test_scoring.py                   # Proper scoring, soft arrival copycat, quadratic Sybil, cloud voiding & ocean mask tests
 │   ├── test_network_protocol.py          # Two-way sr25519 HTTP miner, anti-spoofing & live TCP validator tests

@@ -7,13 +7,25 @@ Thank you for your interest in contributing to **FireSpread** — an open-source
 1. **Run or Build a Better Fire-Spread Miner**
    - Follow [`docs/MINING.md`](docs/MINING.md) to run a standalone `sr25519`-signed HTTP miner node on Bittensor Testnet **NetUID `781`**.
    - Compete against the reference miners (`EmberML-WindSlope`, `RothermelWind-CA`, `IsotropicKernel-Base`) with your own physics, ML, or satellite-fusion model.
+   - **CI request-signing hotkey (allowlist this):** `TBA`. Do not invent an address. After the owner publishes the ss58, pass it via `--allowed-validators` or `FIRESPREAD_ALLOWED_VALIDATORS`. Until then, the scheduled GitHub Actions validator does not query external miners.
 2. **Improve Data & Features**
    - Multi-region bounding boxes (Indonesia peatland fires, Western North America, Mediterranean Europe).
    - Vegetation/fuel layers (e.g., Sentinel-2 NDVI / land-cover masks) or geostationary satellite ingestion (Himawari-9 / GOES-18).
 3. **Frontend & Accessibility**
    - Improvements to the zero-wallet MapLibre GL map and `AI Network` inspection interface in [`web/`](web/).
-4. **Bug Reports & Incentive Audits**
-   - Open a GitHub Issue with reproduction steps if you spot a scoring edge case, UI bug, or potential anti-gaming vector.
+4. **Bug Reports**
+   - Open a public GitHub Issue for non-exploitable bugs (UI, docs, or scoring edge cases that are not attack vectors), with reproduction steps.
+   - Report vulnerabilities and incentive/anti-gaming exploits privately as described in [`SECURITY.md`](SECURITY.md). Do not open a public issue for an exploit.
+
+## Contribution Workflow
+
+Contributors do **not** need write access.
+
+1. Fork [`0xrard/firespread-subnet`](https://github.com/0xrard/firespread-subnet) and create a short descriptive branch (`docs/…`, `fix/…`, `feat/…`, or `miner/…`).
+2. Open a pull request against `main`.
+3. The maintainer [@0xrard](https://github.com/0xrard) reviews and merges.
+4. This repository currently has **no pull-request CI workflow**. The only GitHub Actions workflow is the scheduled live sync (`.github/workflows/sync-live-fires.yml`), which runs on `schedule` / `workflow_dispatch`, not on PRs. Run `pytest -v` and, for frontend changes, `npm run build` locally before opening the PR.
+5. Workflows from forks do **not** receive repository secrets. Do not expect a fork PR to sign miner requests, sync Supabase, or use the CI signing key.
 
 ## Local Development Setup
 
