@@ -7,7 +7,7 @@ Thank you for your interest in contributing to **FireSpread** — an open-source
 1. **Run or Build a Better Fire-Spread Miner**
    - Follow [`docs/MINING.md`](docs/MINING.md) to run a standalone `sr25519`-signed HTTP miner node on Bittensor Testnet **NetUID `781`**.
    - Compete against the reference miners (`EmberML-WindSlope`, `RothermelWind-CA`, `IsotropicKernel-Base`) with your own physics, ML, or satellite-fusion model.
-   - **CI request-signing hotkey (allowlist this):** `TBA`. Do not invent an address. After the owner publishes the ss58, pass it via `--allowed-validators` or `FIRESPREAD_ALLOWED_VALIDATORS`. Until then, the scheduled GitHub Actions validator does not query external miners.
+   - **CI request-signing hotkey (allowlist this):** `TBA`: the maintainer will publish this address here once the CI signing key is configured. After it is published, pass it via `--allowed-validators` or `FIRESPREAD_ALLOWED_VALIDATORS`. Until then, the scheduled GitHub Actions validator does not query external miners.
 2. **Improve Data & Features**
    - Multi-region bounding boxes (Indonesia peatland fires, Western North America, Mediterranean Europe).
    - Vegetation/fuel layers (e.g., Sentinel-2 NDVI / land-cover masks) or geostationary satellite ingestion (Himawari-9 / GOES-18).

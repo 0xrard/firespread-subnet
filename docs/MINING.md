@@ -12,7 +12,7 @@ FireSpread is a Bittensor wildfire forecasting subnet where miners produce **6â€
 
 ### CI request-signing hotkey (allowlist this): `TBA`
 
-Do **not** invent or guess an address. The owner will replace `TBA` with the ss58 of the dedicated CI request-signing key. That key is separate from the weight-submitting validator hotkey (`UID 0`, `5H6NXwsc9bQ7V5cmQH56ckxwkAnVd9vNNJ7RCYEx6782x2u9`) and is **not** discovered from validator permits.
+`TBA`: the maintainer will publish this address here once the CI signing key is configured. That key is separate from the weight-submitting validator hotkey (`UID 0`, `5H6NXwsc9bQ7V5cmQH56ckxwkAnVd9vNNJ7RCYEx6782x2u9`) and is **not** discovered from validator permits.
 
 When the ss58 is published, include it in the miner allowlist:
 
