@@ -7,12 +7,27 @@ create table if not exists public.subnet_status (
   netuid integer,
   current_block bigint,
   last_weights_tx text,
+  last_weights_mode text,
+  last_weights_block bigint,
+  last_weights_success boolean,
+  last_weights_error text,
+  last_weights_fallback boolean,
+  last_weights_fallback_reason text,
+  last_submitted_weights jsonb,
   total_detections_7d integer not null default 0,
   detections_24h integer not null default 0,
   active_clusters_count integer not null default 0,
   verified_rounds_count integer not null default 0,
   updated_at timestamptz not null default now()
 );
+
+alter table public.subnet_status add column if not exists last_weights_mode text;
+alter table public.subnet_status add column if not exists last_weights_block bigint;
+alter table public.subnet_status add column if not exists last_weights_success boolean;
+alter table public.subnet_status add column if not exists last_weights_error text;
+alter table public.subnet_status add column if not exists last_weights_fallback boolean;
+alter table public.subnet_status add column if not exists last_weights_fallback_reason text;
+alter table public.subnet_status add column if not exists last_submitted_weights jsonb;
 
 create table if not exists public.miner_leaderboard (
   uid integer primary key,

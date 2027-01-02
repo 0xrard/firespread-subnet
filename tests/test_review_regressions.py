@@ -377,12 +377,17 @@ def test_docker_and_compose_defaults_do_not_submit_or_use_ephemeral_miner():
     assert "GitHub Actions" in compose
 
 
-def test_ci_workflow_documents_optional_signing_secret_and_no_submit():
+def test_ci_workflow_documents_optional_signing_secret_and_conditional_submit():
     workflow = (
         Path(__file__).resolve().parent.parent / ".github" / "workflows" / "sync-live-fires.yml"
     ).read_text(encoding="utf-8")
     assert "FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC" in workflow
-    assert "run_live_cycle.py --submit" not in workflow
-    assert "--submit" not in workflow.split("python scripts/run_live_cycle.py")[-1]
+    assert "FIRESPREAD_TESTNET_VALIDATOR_HOTKEY" in workflow
+    assert "github.event.repository.default_branch" in workflow
+    assert "pull_request" not in workflow
+    assert "--submit" in workflow
     assert "--fail-on-zero-remote-miners" in workflow
     assert "--no-discover-axons" in workflow
+    # The weight hotkey secret must not be injected into earlier setup steps.
+    setup_prefix = workflow.split("Run live Australia NASA FIRMS cycle")[0]
+    assert "FIRESPREAD_TESTNET_VALIDATOR_HOTKEY" not in setup_prefix

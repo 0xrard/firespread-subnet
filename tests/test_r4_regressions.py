@@ -1344,9 +1344,10 @@ def test_private_validator_state_backup_restore_and_rls_schema(tmp_path: Path, m
     assert 'create policy "public read validator_state"' not in sql
 
 
-def test_validator_skips_zero_weight_on_chain_submission(tmp_path: Path, monkeypatch):
-    """Regression test: run_live_cycle must NOT submit an all-zero weight vector on-chain."""
+def test_validator_submits_owner_uid_fallback_when_all_miner_weights_are_zero(tmp_path: Path, monkeypatch):
+    """All-zero miner scores must replace stale on-chain weights with the owner-UID fallback."""
     import firespread.validator as val_mod
+    from firespread.chain import WeightSubmissionResult
     from firespread.validator import FireSpreadValidator, build_default_miners
 
     submitted_calls: list[tuple[list[int], list[float]]] = []
@@ -1359,11 +1360,28 @@ def test_validator_skips_zero_weight_on_chain_submission(tmp_path: Path, monkeyp
             return {"block": 9000000}
 
         def get_metagraph_summary(self):
-            return [{"uid": u, "hotkey": f"hk_{u}"} for u in (1, 2, 3, 4)]
+            return [{"uid": u, "hotkey": f"hk_{u}", "validator_permit": u == 0} for u in (0, 1, 2, 3, 4)]
+
+        def get_owner_fallback_target(self):
+            return {
+                "uid": 0,
+                "hotkey": "hk_0",
+                "recycle_or_burn": "Burn",
+                "min_allowed_weights": 1,
+            }
 
         def submit_weights(self, uids, weights, **kwargs):
             submitted_calls.append((list(uids), list(weights)))
-            raise AssertionError("submit_weights must not be called when all weights are zero")
+            return WeightSubmissionResult(
+                success=True,
+                mode="commit_weights",
+                netuid=781,
+                block=9000000,
+                extrinsic_id="9000000-1",
+                message="ok",
+                uids=list(uids),
+                weights=list(weights),
+            )
 
     monkeypatch.setattr(val_mod, "fetch_firms_detections", lambda window="7d": [])
     monkeypatch.setattr(val_mod, "fetch_weather_batch", lambda coords, **kw: {})
@@ -1374,8 +1392,10 @@ def test_validator_skips_zero_weight_on_chain_submission(tmp_path: Path, monkeyp
         state_path=tmp_path / "state.json",
     )
     out = val.run_live_cycle(submit_on_chain=True, allow_historical_bootstrap=False)
-    assert submitted_calls == []
-    assert out["subnet_status"]["last_weights_tx"] is None
+    assert submitted_calls == [([0], [1.0])]
+    assert out["subnet_status"]["last_weights_tx"] == "9000000-1"
+    assert out["subnet_status"]["last_weights_fallback"] is True
+    assert all(float(row["normalized_weight"]) == 0.0 for row in out["miner_leaderboard"])
 
 
 

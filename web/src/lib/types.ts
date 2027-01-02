@@ -160,6 +160,13 @@ export interface SubnetStatus {
   current_block: number | null;
   last_weights_tx: string | null;
   last_weights_mode: string;
+  last_weights_block?: number | null;
+  last_weights_success?: boolean | null;
+  last_weights_error?: string | null;
+  last_weights_fallback?: boolean | null;
+  last_weights_fallback_reason?: string | null;
+  last_submitted_weights?: Record<string, number> | null;
+  weights_submission_skipped_reason?: string | null;
   total_detections_7d: number;
   detections_24h: number;
   latest_satellite_utc: string;

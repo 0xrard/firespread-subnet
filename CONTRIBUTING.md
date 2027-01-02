@@ -25,7 +25,7 @@ Contributors do **not** need write access.
 2. Open a pull request against `main`.
 3. The maintainer [@0xrard](https://github.com/0xrard) reviews and merges.
 4. This repository currently has **no pull-request CI workflow**. The only GitHub Actions workflow is the scheduled live sync (`.github/workflows/sync-live-fires.yml`), which runs on `schedule` / `workflow_dispatch`, not on PRs. Run `pytest -v` and, for frontend changes, `npm run build` locally before opening the PR.
-5. Workflows from forks do **not** receive repository secrets. Do not expect a fork PR to sign miner requests, sync Supabase, or use the CI signing key.
+5. Workflows from forks do **not** receive repository secrets. Do not expect a fork PR to sign miner requests, sync Supabase, submit weights, or use the CI signing key. The weight-submission secret `FIRESPREAD_TESTNET_VALIDATOR_HOTKEY` is injected only on default-branch `schedule` / `workflow_dispatch` runs.
 
 ## Local Development Setup
 

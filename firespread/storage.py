@@ -71,6 +71,13 @@ class FireSpreadStorage:
                             "netuid": meta.get("netuid"),
                             "current_block": meta.get("current_block"),
                             "last_weights_tx": meta.get("last_weights_tx"),
+                            "last_weights_mode": meta.get("last_weights_mode"),
+                            "last_weights_block": meta.get("last_weights_block"),
+                            "last_weights_success": meta.get("last_weights_success"),
+                            "last_weights_error": meta.get("last_weights_error"),
+                            "last_weights_fallback": meta.get("last_weights_fallback"),
+                            "last_weights_fallback_reason": meta.get("last_weights_fallback_reason"),
+                            "last_submitted_weights": meta.get("last_submitted_weights"),
                             "total_detections_7d": meta.get("total_detections_7d", 0),
                             "detections_24h": meta.get("detections_24h", 0),
                             "active_clusters_count": meta.get("active_clusters_count", 0),
@@ -79,6 +86,27 @@ class FireSpreadStorage:
                         }
                     ],
                 )
+                if (not r1.is_success) and ("last_weights_" in r1.text or "last_submitted_weights" in r1.text):
+                    # Older schemas may not have the new submission columns yet. Retry the original payload
+                    # so live sync keeps working until schema.sql is re-applied.
+                    r1 = client.post(
+                        f"{self.supabase_url}/rest/v1/subnet_status",
+                        json=[
+                            {
+                                "id": 1,
+                                "network": meta.get("network", "test"),
+                                "netuid": meta.get("netuid"),
+                                "current_block": meta.get("current_block"),
+                                "last_weights_tx": meta.get("last_weights_tx"),
+                                "total_detections_7d": meta.get("total_detections_7d", 0),
+                                "detections_24h": meta.get("detections_24h", 0),
+                                "active_clusters_count": meta.get("active_clusters_count", 0),
+                                "verified_rounds_count": meta.get("verified_rounds_count", 0),
+                                "updated_at": payload.get("generated_at_utc"),
+                            }
+                        ],
+                    )
+                    status["tables"]["subnet_status_schema_fallback"] = True
                 all_ok = all_ok and r1.is_success
                 status["tables"]["subnet_status"] = r1.status_code if r1.is_success else f"{r1.status_code}: {r1.text[:160]}"
 

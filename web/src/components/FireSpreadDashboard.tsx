@@ -1087,6 +1087,20 @@ export default function FireSpreadDashboard() {
               </button>
             </div>
 
+            {st.last_weights_fallback ? (
+              <div className="mt-3 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-100">
+                On-chain fallback sent: miner scores stay at the values below, but the validator submitted
+                weight to the subnet owner UID so stale miner weights do not keep earning emissions.
+                {st.last_weights_fallback_reason ? ` ${st.last_weights_fallback_reason}` : ""}
+              </div>
+            ) : null}
+            {st.last_weights_success === false ? (
+              <div className="mt-3 rounded-xl border border-red-400/30 bg-red-500/10 px-3 py-2 text-xs leading-relaxed text-red-100">
+                Latest on-chain weight submission failed
+                {st.last_weights_error ? `: ${st.last_weights_error}` : "."} The next scheduled run will retry.
+              </div>
+            ) : null}
+
             {/* 3 Clean Headline Metrics */}
             <div className="mt-4 grid grid-cols-3 divide-x divide-white/8 border-t border-white/8 pt-3.5 text-center tabular-nums">
               <div className="px-1">
@@ -1112,11 +1126,22 @@ export default function FireSpreadDashboard() {
             {/* Expandable Technical & On-Chain Receipts for Judges */}
             {showChainDetails && (
               <div className="mt-4 space-y-2 rounded-xl bg-zinc-900/80 p-3.5 text-xs text-zinc-300 tabular-nums">
-                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                   <div>
                     <span className="text-zinc-400">Latest Weights TX: </span>
                     <span className="font-mono text-emerald-300">
                       {st.last_weights_tx ?? "StartCall Active"}
+                    </span>
+                    {st.last_weights_block ? (
+                      <span className="ml-1 font-mono text-zinc-400">
+                        @ {Number(st.last_weights_block).toLocaleString()}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div>
+                    <span className="text-zinc-400">Weight Mode: </span>
+                    <span className="font-mono text-zinc-100">
+                      {st.last_weights_fallback ? "owner UID fallback" : st.last_weights_mode || "pending"}
                     </span>
                   </div>
                   <div>

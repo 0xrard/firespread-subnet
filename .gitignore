@@ -11,6 +11,8 @@ dist/
 # Bittensor wallets & secrets — NEVER commit private keys
 .bittensor/
 wallets/
+firespread-weight-wallet-*/
+
 *.env
 .env
 .env.local

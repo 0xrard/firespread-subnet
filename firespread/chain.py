@@ -71,13 +71,16 @@ class BittensorChainClient:
         netuid: int | None = None,
         wallet_name: str = "firespread_testnet",
         hotkey_name: str = "validator",
+        wallet_path: str | None = None,
+        wallet: Wallet | None = None,
     ) -> None:
         self.network = network
         self.netuid = netuid
         self.wallet_name = wallet_name
         self.hotkey_name = hotkey_name
+        self.wallet_path = wallet_path
         self._sub: bt.Subtensor | None = None
-        self._wallet: Wallet | None = None
+        self._wallet: Wallet | None = wallet
 
     def connect(self) -> bt.Subtensor:
         if self._sub is None:
@@ -86,8 +89,14 @@ class BittensorChainClient:
 
     def wallet(self) -> Wallet:
         if self._wallet is None:
-            self._wallet = Wallet(name=self.wallet_name, hotkey=self.hotkey_name)
+            kwargs: dict[str, Any] = {"name": self.wallet_name, "hotkey": self.hotkey_name}
+            if self.wallet_path:
+                kwargs["path"] = self.wallet_path
+            self._wallet = Wallet(**kwargs)
         return self._wallet
+
+    def loaded_hotkey_ss58(self) -> str:
+        return str(self.wallet().hotkey.ss58_address)
 
     def current_block(self) -> dict[str, Any]:
         sub = self.connect()
@@ -116,11 +125,139 @@ class BittensorChainClient:
                     "emission": str(getattr(n, "emission", "0")),
                     "total_stake": str(getattr(n, "total_stake", "0")),
                     "validator_permit": bool(getattr(n, "validator_permit", False)),
+                    "active": bool(getattr(n, "active", False)),
+                    "last_update": int(getattr(n, "last_update", 0) or 0),
                     "axon_ip": axon_ip,
                     "axon_port": axon_port,
                 }
             )
         return rows
+
+    def _storage_query(self, name: str, params: list[Any] | None = None) -> Any:
+        sub = self.connect()
+        item = getattr(bt.storage.SubtensorModule, name)
+        return sub.query(item, params) if params is not None else sub.query(item)
+
+    def get_weight_timing(self, uid: int = 0, netuid: int | None = None) -> dict[str, Any]:
+        """Read-only timing data used to respect rate limits and the activity cutoff."""
+        nid = netuid if netuid is not None else self.netuid
+        block = int(self.current_block()["block"])
+        hyperparameters: dict[str, Any] = {}
+        try:
+            raw_hp = self.connect().subnets.subnet_hyperparameters(netuid=nid)
+            if isinstance(raw_hp, dict):
+                hyperparameters = raw_hp
+        except Exception:
+            hyperparameters = {}
+        rate_limit = int(hyperparameters.get("weights_rate_limit") or 100)
+        activity_cutoff = int(hyperparameters.get("activity_cutoff") or 5000)
+        last_update = None
+        try:
+            last_updates = self._storage_query("LastUpdate", [nid])
+            if isinstance(last_updates, (list, tuple)) and 0 <= int(uid) < len(last_updates):
+                last_update = int(last_updates[int(uid)])
+        except Exception:
+            last_update = None
+        if last_update is None:
+            try:
+                for row in self.get_metagraph_summary(netuid=nid):
+                    if int(row["uid"]) == int(uid):
+                        last_update = int(row.get("last_update") or 0) or None
+                        break
+            except Exception:
+                last_update = None
+        blocks_since = None if last_update is None else max(0, block - int(last_update))
+        return {
+            "block": block,
+            "uid": int(uid),
+            "last_update": last_update,
+            "blocks_since_last_update": blocks_since,
+            "weights_rate_limit": rate_limit,
+            "activity_cutoff": activity_cutoff,
+            "weights_version": int(hyperparameters.get("weights_version") or 0),
+            "commit_reveal_weights_enabled": bool(hyperparameters.get("commit_reveal_weights_enabled", True)),
+            "min_allowed_weights": int(hyperparameters.get("min_allowed_weights") or 1),
+            "max_weights_limit": int(hyperparameters.get("max_weights_limit") or 65535),
+        }
+
+    def get_owner_fallback_target(self, netuid: int | None = None) -> dict[str, Any]:
+        """Return the subnet owner UID used as the all-zero weight fallback.
+
+        On Bittensor, miner emission directed at owner hotkeys is withheld and then
+        burned or recycled according to `RecycleOrBurn`.
+        """
+        nid = netuid if netuid is not None else self.netuid
+        if nid is None:
+            raise RuntimeError("No NetUID configured")
+        owner_hotkey = str(self._storage_query("SubnetOwnerHotkey", [nid]) or "").strip()
+        owner_coldkey = str(self._storage_query("SubnetOwner", [nid]) or "").strip()
+        recycle_or_burn = str(self._storage_query("RecycleOrBurn", [nid]) or "Burn")
+        owner_uid = None
+        if owner_hotkey:
+            try:
+                raw_uid = self._storage_query("Uids", [nid, owner_hotkey])
+                if raw_uid is not None:
+                    owner_uid = int(raw_uid)
+            except Exception:
+                owner_uid = None
+        registered_hotkey = ""
+        if owner_uid is None or not owner_hotkey:
+            for row in self.get_metagraph_summary(netuid=nid):
+                if owner_hotkey and str(row.get("hotkey", "")).strip() == owner_hotkey:
+                    owner_uid = int(row["uid"])
+                    registered_hotkey = owner_hotkey
+                    break
+        else:
+            for row in self.get_metagraph_summary(netuid=nid):
+                if int(row["uid"]) == int(owner_uid):
+                    registered_hotkey = str(row.get("hotkey", "")).strip()
+                    break
+        if owner_uid is None:
+            raise RuntimeError("Subnet owner hotkey is not registered on the metagraph")
+        if registered_hotkey and owner_hotkey and registered_hotkey != owner_hotkey:
+            raise RuntimeError("Subnet owner UID hotkey does not match SubnetOwnerHotkey")
+        min_allowed_weights = 1
+        try:
+            hp = self.connect().subnets.subnet_hyperparameters(netuid=nid)
+            if isinstance(hp, dict):
+                min_allowed_weights = int(hp.get("min_allowed_weights") or 1)
+        except Exception:
+            min_allowed_weights = 1
+        return {
+            "uid": int(owner_uid),
+            "hotkey": owner_hotkey or registered_hotkey,
+            "coldkey": owner_coldkey,
+            "recycle_or_burn": recycle_or_burn,
+            "min_allowed_weights": min_allowed_weights,
+        }
+
+    def verify_validator_hotkey(
+        self,
+        expected_ss58: str,
+        uid: int = 0,
+        netuid: int | None = None,
+    ) -> dict[str, Any]:
+        """Confirm the loaded wallet hotkey is the registered validator UID."""
+        loaded = self.loaded_hotkey_ss58()
+        expected = str(expected_ss58 or "").strip()
+        if not expected:
+            raise RuntimeError("Expected validator hotkey is empty")
+        if loaded != expected:
+            raise RuntimeError(
+                f"Loaded hotkey {loaded} does not match expected validator hotkey {expected}"
+            )
+        rows = {int(row["uid"]): row for row in self.get_metagraph_summary(netuid=netuid)}
+        row = rows.get(int(uid))
+        if row is None:
+            raise RuntimeError(f"Validator UID {uid} is not registered on the metagraph")
+        registered = str(row.get("hotkey", "")).strip()
+        if registered != loaded:
+            raise RuntimeError(
+                f"Registered UID {uid} hotkey {registered} does not match loaded hotkey {loaded}"
+            )
+        if not bool(row.get("validator_permit", False)) and int(uid) != 0:
+            raise RuntimeError(f"UID {uid} does not hold a validator permit")
+        return {"uid": int(uid), "hotkey": loaded, "validator_permit": bool(row.get("validator_permit", False))}
 
     def discover_axon_endpoints(
         self,
@@ -203,6 +340,30 @@ class BittensorChainClient:
                 block=None,
                 extrinsic_id=None,
                 message="No NetUID configured yet; running in local/dry-run mode.",
+                uids=uids,
+                weights=weights,
+            )
+
+        network_name = str(self.network or "").strip().lower()
+        if network_name not in {"test", "testnet"}:
+            return WeightSubmissionResult(
+                success=False,
+                mode="refused",
+                netuid=int(nid),
+                block=None,
+                extrinsic_id=None,
+                message=f"Refusing to submit weights on network={self.network!r}; only Bittensor testnet is allowed",
+                uids=uids,
+                weights=weights,
+            )
+        if int(nid) != 781:
+            return WeightSubmissionResult(
+                success=False,
+                mode="refused",
+                netuid=int(nid),
+                block=None,
+                extrinsic_id=None,
+                message=f"Refusing to submit weights on netuid={nid}; only testnet NetUID 781 is allowed",
                 uids=uids,
                 weights=weights,
             )
