@@ -2,7 +2,7 @@
 
 FireSpread is a Bittensor wildfire forecasting subnet where miners produce **6–12 hour target wildfire spread probability grids** (`21×21` cells at `1 km` resolution) and are scored automatically against real **NASA FIRMS VIIRS (NOAA-20 & NOAA-21) + MODIS-Aqua** polar satellite overpasses (5–16 hour actual overpass matching window).
 
-*(Stage note: NetUID `781` currently runs 4 solo reference miners `UIDs 1–4`. Dynamic metagraph discovery `--discover-axons` — enabled by default in `run_live_cycle.py` and the scheduled CI sync, excluding validator UID `0` — plus fail-closed two-way `sr25519` authentication are implemented and tested; external testnet onboarding is open.)*
+*(Stage note: NetUID `781` currently runs 4 solo reference miners `UIDs 1–4`. Dynamic metagraph discovery `--discover-axons` is enabled by default on a validator host that has a request-signing key. The scheduled CI sync queries remote axons only when the dedicated CI signing secret is configured; otherwise it scores local reference miners. Fail-closed two-way `sr25519` authentication is implemented and tested; external testnet onboarding is open.)*
 
 ---
 
@@ -83,7 +83,7 @@ python scripts/run_live_cycle.py --no-discover-axons --miner-endpoints "2=http:/
      --serve-axon \
      --external-ip <YOUR_PUBLIC_IPV4>
    ```
-   *(Optionally pass `--allowed-validators <SS58_1>,<SS58_2>`; otherwise the miner auto-loads validator-permit hotkeys from the metagraph and fails closed with `HTTP 401` if discovery fails. Private/loopback/link-local/CGNAT IPs, out-of-range ports, and hostnames resolving to any private IP are rejected by validator SSRF checks.)*
+   *(Optionally pass `--allowed-validators <SS58_1>,<SS58_2>`; otherwise the miner auto-loads validator-permit hotkeys from the metagraph and fails closed with `HTTP 401` if discovery fails. If GitHub Actions CI is configured with the dedicated request-signing secret `FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC` / `FIRESPREAD_VALIDATOR_SIGNING_URI`, also allowlist that CI hotkey: it is separate from the weight-submitting validator hotkey and is not discovered from validator permits. Private/loopback/link-local/CGNAT IPs, out-of-range ports, and hostnames resolving to any private IP are rejected by validator SSRF checks.)*
 4. **Validators dynamically discover your Axon** from the NetUID `781` metagraph (`--discover-axons`, default ON; validator UID `0` excluded), send signed `FireChallenge` requests, persist your signed pre-outcome receipt before the deadline, and score your forecast against the next NASA VIIRS overpass. If your endpoint is offline or returns an invalid signature/grid, you are recorded as `source="missing"` with `0.0` score and `0.0` round weight (zero silent local fallback).
 
 ---

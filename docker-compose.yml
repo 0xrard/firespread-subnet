@@ -1,3 +1,6 @@
+# Do NOT run this compose validator loop against the same Supabase project as the
+# scheduled GitHub Actions workflow. The two schedulers keep separate local state
+# and can overwrite each other's remote validator_state / live snapshot.
 services:
   firespread-validator:
     build: .
@@ -13,7 +16,8 @@ services:
     command:
       - |
         while true; do
-          python scripts/run_live_cycle.py --submit --discover-axons
+          # --submit is intentionally omitted. Add it only on an explicit owner-operated validator host.
+          python scripts/run_live_cycle.py --discover-axons
           echo "[FireSpread] Sleeping 3600s until next satellite check..."
           sleep 3600
         done
@@ -25,6 +29,22 @@ services:
     restart: unless-stopped
     ports:
       - "8092:8092"
+    environment:
+      FIRESPREAD_ALLOWED_VALIDATORS: ${FIRESPREAD_ALLOWED_VALIDATORS:-}
     volumes:
       - ~/.bittensor/wallets:/root/.bittensor/wallets:ro
-    command: ["python", "scripts/run_miner.py", "--model", "physics", "--port", "8092", "--ephemeral-key"]
+    command:
+      [
+        "python",
+        "scripts/run_miner.py",
+        "--model",
+        "physics",
+        "--wallet",
+        "firespread_testnet",
+        "--hotkey",
+        "miner_physics",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8092",
+      ]

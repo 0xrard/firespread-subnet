@@ -48,6 +48,9 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
           SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY || '' }}
           FIRESPREAD_STATE_EPOCH: v3
+          # Dedicated request-signing secret. This is NOT the weight-submitting validator hotkey.
+          FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC: ${{ secrets.FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC }}
+          FIRESPREAD_VALIDATOR_SIGNING_URI: ${{ secrets.FIRESPREAD_VALIDATOR_SIGNING_URI }}
         run: |
           if [ -z "$SUPABASE_SERVICE_KEY" ]; then
             echo "::error::SUPABASE_SERVICE_KEY secret is not configured in GitHub Repo Settings -> Secrets and variables -> Actions. Failing fast to prevent false-green sync."
@@ -56,4 +59,12 @@ jobs:
           if [ -z "$SUPABASE_URL_VAR" ]; then
             echo "::warning::vars.SUPABASE_URL is not configured in GitHub Repo Settings -> Variables -> Actions; using fallback URL."
           fi
-          python scripts/run_live_cycle.py --discover-axons --require-supabase --state-file data/validator_state.json --state-epoch "$FIRESPREAD_STATE_EPOCH"
+          extra_args=(--require-supabase --state-file data/validator_state.json --state-epoch "$FIRESPREAD_STATE_EPOCH")
+          if [ -n "$FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC" ] || [ -n "$FIRESPREAD_VALIDATOR_SIGNING_URI" ]; then
+            echo "Dedicated CI request-signing key is configured; discovering and querying remote miners."
+            extra_args+=(--discover-axons --fail-on-zero-remote-miners)
+          else
+            echo "::warning::No FIRESPREAD_VALIDATOR_SIGNING_MNEMONIC/URI secret is configured. CI will not query external miners (fail-closed miners reject unsigned requests). This run uses local reference miners only and still syncs NASA FIRMS + Supabase. Wallet hotkeys stay out of CI; --submit remains OFF."
+            extra_args+=(--no-discover-axons)
+          fi
+          python scripts/run_live_cycle.py "${extra_args[@]}"

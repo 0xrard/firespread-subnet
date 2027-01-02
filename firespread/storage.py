@@ -327,8 +327,8 @@ class FireSpreadStorage:
     ) -> dict[str, Any]:
         """Restore `validator_state.json` from private Supabase `validator_state` table on cache miss.
 
-        Never overwrites an existing local state file unless `overwrite_existing=True`, and fails
-        softly if the private table has not yet been created in Supabase.
+        Never overwrites an existing valid local state file unless `overwrite_existing=True`.
+        Callers that need fail-closed recovery should use `firespread.runtime.prepare_validator_state`.
         """
         target = Path(state_path)
         if target.exists() and not overwrite_existing:

@@ -25,6 +25,7 @@ out/
 
 # Local data & caches
 data/cache/
+data/validator_state.json
 *.log
 *.sqlite
 *.db

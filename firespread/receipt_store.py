@@ -23,6 +23,7 @@ from firespread.config import (
     MIN_COMMIT_LEAD_TIME_S,
 )
 from firespread.protocol import FireChallenge, ForecastReceipt, MinerForecast, WeatherContext
+from firespread.runtime import CorruptValidatorStateError
 
 
 def _parse_utc(iso_str: str) -> datetime:
@@ -53,6 +54,7 @@ class ValidatorReceiptStore:
         self.ema_scores: dict[int, float] = {}
         self.miner_round_counts: dict[int, int] = {}
         self.pooled_stats: dict[int, dict[str, float]] = {}
+        self.uid_hotkeys: dict[int, str] = {}
         if self.state_path is not None:
             self.load()
 
@@ -110,8 +112,14 @@ class ValidatorReceiptStore:
             return
         try:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except Exception:
-            return
+        except Exception as exc:
+            raise CorruptValidatorStateError(
+                f"Corrupt validator state file {self.state_path}: {type(exc).__name__}: {exc}"
+            ) from exc
+        if not isinstance(raw, dict):
+            raise CorruptValidatorStateError(
+                f"Corrupt validator state file {self.state_path}: expected a JSON object"
+            )
         self.pending_rounds = dict(raw.get("pending_rounds", {}))
         self.settled_rounds = dict(raw.get("settled_rounds", {}))
         self.settled_receipt_keys = set(raw.get("settled_receipt_keys", []))
@@ -126,6 +134,13 @@ class ValidatorReceiptStore:
             for k, v in raw.get("pooled_stats", {}).items()
             if isinstance(v, dict)
         }
+        # Migration: older state files have no uid_hotkeys map. Leave it empty so the
+        # first observed hotkey is recorded without wiping historical reputation.
+        self.uid_hotkeys = {
+            int(k): str(v)
+            for k, v in raw.get("uid_hotkeys", {}).items()
+            if str(v).strip()
+        }
 
     def save(self) -> None:
         if self.state_path is None:
@@ -139,6 +154,7 @@ class ValidatorReceiptStore:
             "ema_scores": {str(k): v for k, v in self.ema_scores.items()},
             "miner_round_counts": {str(k): v for k, v in self.miner_round_counts.items()},
             "pooled_stats": {str(k): v for k, v in self.pooled_stats.items()},
+            "uid_hotkeys": {str(k): v for k, v in self.uid_hotkeys.items()},
         }
         tmp = self.state_path.with_suffix(self.state_path.suffix + ".tmp")
         tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -517,11 +533,32 @@ class ValidatorReceiptStore:
             valid.append(fc)
         return valid
 
+    def bind_uid_hotkey(self, uid: int, hotkey: str) -> bool:
+        """Record the hotkey currently occupying `uid`.
+
+        Returns True when a previously persisted hotkey changed and reputation for
+        that UID was reset. Missing historical mappings are treated as a migration
+        and do not reset scores.
+        """
+        uid_i = int(uid)
+        hk = str(hotkey or "").strip()
+        if not hk:
+            return False
+        previous = str(self.uid_hotkeys.get(uid_i, "")).strip()
+        reset = bool(previous and previous != hk)
+        if reset:
+            self.ema_scores.pop(uid_i, None)
+            self.miner_round_counts.pop(uid_i, None)
+            self.pooled_stats.pop(uid_i, None)
+        self.uid_hotkeys[uid_i] = hk
+        return reset
+
     def mark_settled(
         self,
         round_id: str,
         settled_uids: list[int],
         summary: dict[str, Any] | None = None,
+        persist: bool = True,
     ) -> None:
         """Mark a round, its (cluster, t0, horizon) event_key, and scored (round_id, uid) pairs settled."""
         pending_entry = self.pending_rounds.pop(round_id, None)
@@ -542,7 +579,8 @@ class ValidatorReceiptStore:
         self.settled_rounds[round_id] = rec_summary
         for uid in settled_uids:
             self.settled_receipt_keys.add(f"{round_id}:{int(uid)}")
-        self.save()
+        if persist:
+            self.save()
 
     def is_settled(self, round_id: str) -> bool:
         return round_id in self.settled_rounds

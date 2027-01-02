@@ -10,4 +10,5 @@ COPY firespread ./firespread
 COPY scripts ./scripts
 
 ENV PYTHONUNBUFFERED=1
-CMD ["python", "scripts/run_live_cycle.py", "--submit"]
+# Weight submission is opt-in. Pass --submit explicitly from a validator host that holds the wallet.
+CMD ["python", "scripts/run_live_cycle.py"]
